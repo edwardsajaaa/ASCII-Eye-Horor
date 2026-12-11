@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BIN_EYE</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="eyeCanvas" aria-label="Ilustrasi gugusan mata biner horor"></canvas>
+
+  <!-- Minimal top framing -->
+  <header class="top-bar" id="hudTop">
+    <div class="brand">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span class="brand-name">BIN_EYE</span>
+    </div>
+
+    <div class="top-right">
+      <span class="telemetry" id="telemetry">
+        <span id="coordLabel">0.00, 0.00</span>
+        <span class="dot-sep" aria-hidden="true">·</span>
+        <span id="stateLabel">WATCHING</span>
+      </span>
+      <button type="button" class="icon-btn" id="hideUiBtn" title="Sembunyikan UI (H)" aria-label="Sembunyikan UI">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+          <circle cx="12" cy="12" r="2.5" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Floating ultra-clean pill dock -->
+  <nav class="dock-wrap" id="hudBottom" aria-label="Kontrol Mata Biner">
+    <div class="dock">
+      <div class="seg-group" role="group" aria-label="Mode Gerakan">
+        <button type="button" class="seg-btn active" data-mode="hybrid">Hybrid</button>
+        <button type="button" class="seg-btn" data-mode="auto">Auto</button>
+        <button type="button" class="seg-btn" data-mode="cursor">Cursor</button>
+      </div>
+
+      <span class="dock-sep" aria-hidden="true"></span>
+
+      <button type="button" class="pill-btn" id="tremorBtn" title="Atur intensitas getaran">
+        <span class="pill-label">Tremor</span>
+        <span class="pill-val" id="tremorText">High</span>
+      </button>
+
+      <button type="button" class="pill-btn" id="paletteBtn" title="Ganti gradiasi warna">
+        <span class="swatch" id="paletteSwatch" aria-hidden="true"></span>
+        <span class="pill-val" id="paletteText">Crimson</span>
+      </button>
+
+      <span class="dock-sep" aria-hidden="true"></span>
+
+      <button type="button" class="pill-btn action-btn" id="blinkBtn" title="Picu kedutan (Spasi / Klik)">
+        Twitch
+      </button>
+    </div>
+  </nav>
+
+  <!-- Subtle restore button visible only when UI is hidden -->
+  <button type="button" class="restore-btn" id="restoreUiBtn" title="Tampilkan UI (H)" aria-label="Tampilkan UI">
+    <span class="status-dot" aria-hidden="true"></span>
+    <span>UI</span>
+  </button>
+
+  <script src="script.js"></script>
+</body>
+</html>
