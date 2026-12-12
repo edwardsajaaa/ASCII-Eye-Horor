@@ -4,7 +4,7 @@
   const canvas = document.getElementById('eyeCanvas');
   const ctx = canvas.getContext('2d', { alpha: false });
 
-  const coordLabelEl = document.getElementById('coordLabel');
+  const countLabelEl = document.getElementById('countLabel');
   const stateLabelEl = document.getElementById('stateLabel');
   const hudTop = document.getElementById('hudTop');
   const hudBottom = document.getElementById('hudBottom');
@@ -15,169 +15,93 @@
   const paletteSwatch = document.getElementById('paletteSwatch');
   const tremorBtn = document.getElementById('tremorBtn');
   const tremorText = document.getElementById('tremorText');
+  const replayBtn = document.getElementById('replayBtn');
   const blinkBtn = document.getElementById('blinkBtn');
   const modeButtons = document.querySelectorAll('.seg-btn[data-mode]');
 
-  // ---- Multi-Stop Color Gradient Engine ----
-  // Each palette defines smooth multi-stop color ramps for:
-  // sclera (dark shadow -> mid ash -> warm bone -> bright wet highlight)
-  // iris   (deep dark crimson -> vivid scarlet -> glowing ember core)
-  // vein   (dark venous maroon -> arterial crimson -> delicate capillary rose)
-  // socket (obsidian shadow -> dark bruised slate/flesh -> glistening lid edge)
+  const BASE_TITLE = 'BIN_EYE // COLONIAL';
+  const AWAY_TITLES = ['STILL WATCHING', "DON'T LEAVE", '25 EYES OPEN', 'COME BACK'];
+
+  const WHISPERS_AMBIENT = [
+    "DON'T BLINK",
+    'STILL HERE',
+    'WE SEE YOU',
+    'LOOK CLOSER',
+    'CANNOT SLEEP',
+    'STILL AWAKE',
+    'BEHIND YOU',
+  ];
+  const WHISPERS_POKE = ['IT HURTS', "DON'T TOUCH", 'STOP IT', 'LEAVE IT'];
+  const WHISPERS_RETURN = ['YOU CAME BACK', 'WE WAITED', 'SAW YOU LEAVE'];
+  const WHISPERS_LOCK = ['LOOK AT US', "DON'T LOOK AWAY", 'ALL OF US'];
+
+  const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x11223344]).buffer)[0] === 0x44;
+
+  let rngState = 0x9e3779b9;
+  function fastRand() {
+    rngState ^= rngState << 13; rngState ^= rngState >>> 17; rngState ^= rngState << 5;
+    return (rngState >>> 0) / 4294967296;
+  }
+
+  function clamp(v, min, max) { return v < min ? min : v > max ? max : v; }
+  function smoothstep(e0, e1, x) { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); }
+  function smootherstep(t) { const c = clamp(t, 0, 1); return c * c * c * (c * (c * 6 - 15) + 10); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function hash2D(x, y) { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123; return n - Math.floor(n); }
+
+  function smoothDamp(current, target, vel, omega, dt) {
+    const x = omega * dt;
+    const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+    const change = current - target;
+    const temp = (vel + omega * change) * dt;
+    return [target + (change + temp) * exp, (vel - omega * temp) * exp];
+  }
+
+  // ---- Rich Multi-Stop Color Gradient Palettes ----
   const PALETTES = [
     {
-      name: 'Crimson',
-      swatch: 'radial-gradient(circle at 35% 35%, #ff7a63, #d91c2e 62%, #3a040a)',
-      glowRgb: '140, 14, 26',
-      glowAlpha: 0.14,
-      veinStrength: 0.96,
-      fleshStrength: 0.42,
-      scleraStops: [
-        [0.0, [14, 13, 18]],
-        [0.24, [52, 49, 55]],
-        [0.54, [132, 126, 124]],
-        [0.82, [212, 205, 198]],
-        [1.0, [252, 248, 244]],
-      ],
-      irisStops: [
-        [0.0, [34, 4, 8]],
-        [0.32, [136, 14, 24]],
-        [0.68, [226, 44, 48]],
-        [0.9, [252, 108, 76]],
-        [1.0, [255, 178, 138]],
-      ],
-      veinStops: [
-        [0.0, [68, 7, 14]],
-        [0.45, [158, 16, 28]],
-        [0.8, [224, 38, 52]],
-        [1.0, [246, 94, 98]],
-      ],
-      socketStops: [
-        [0.0, [12, 10, 14]],
-        [0.4, [44, 28, 33]],
-        [0.75, [106, 52, 58]],
-        [1.0, [196, 128, 126]],
-      ],
+      name: 'Crimson', swatch: 'radial-gradient(circle at 35% 35%, #ff7a63, #d91c2e 62%, #3a040a)',
+      glowRgb: '142, 14, 26', glowAlpha: 0.17, veinStrength: 1.0, fleshStrength: 0.46, slabTint: 0.38,
+      scleraStops: [[0.0, [11, 10, 15]], [0.2, [44, 41, 48]], [0.48, [122, 116, 115]], [0.76, [206, 198, 190]], [0.92, [240, 234, 228]], [1.0, [255, 252, 248]]],
+      irisStops: [[0.0, [26, 3, 7]], [0.26, [118, 11, 20]], [0.58, [218, 36, 42]], [0.82, [250, 96, 68]], [0.95, [255, 162, 122]], [1.0, [255, 222, 198]]],
+      veinStops: [[0.0, [52, 5, 11]], [0.35, [132, 12, 24]], [0.68, [214, 30, 44]], [0.9, [244, 78, 86]], [1.0, [255, 146, 148]]],
+      socketStops: [[0.0, [9, 7, 11]], [0.34, [42, 24, 30]], [0.68, [104, 44, 52]], [0.9, [178, 102, 104]], [1.0, [226, 168, 166]]],
     },
     {
-      name: 'Flesh',
-      swatch: 'radial-gradient(circle at 35% 35%, #ff9366, #b81a1a 60%, #400606)',
-      glowRgb: '165, 22, 18',
-      glowAlpha: 0.2,
-      veinStrength: 1.15,
-      fleshStrength: 0.92,
-      scleraStops: [
-        [0.0, [22, 14, 14]],
-        [0.25, [76, 58, 52]],
-        [0.56, [158, 136, 122]],
-        [0.84, [222, 200, 182]],
-        [1.0, [255, 244, 228]],
-      ],
-      irisStops: [
-        [0.0, [42, 6, 6]],
-        [0.35, [156, 28, 22]],
-        [0.7, [232, 78, 54]],
-        [0.92, [255, 142, 92]],
-        [1.0, [255, 206, 164]],
-      ],
-      veinStops: [
-        [0.0, [82, 8, 10]],
-        [0.45, [168, 22, 22]],
-        [0.82, [228, 52, 46]],
-        [1.0, [248, 112, 94]],
-      ],
-      socketStops: [
-        [0.0, [26, 5, 6]],
-        [0.38, [88, 14, 16]],
-        [0.72, [164, 34, 34]],
-        [1.0, [238, 114, 102]],
-      ],
+      name: 'Flesh', swatch: 'radial-gradient(circle at 35% 35%, #ff9366, #b81a1a 60%, #400606)',
+      glowRgb: '168, 22, 18', glowAlpha: 0.23, veinStrength: 1.2, fleshStrength: 0.94, slabTint: 0.9,
+      scleraStops: [[0.0, [20, 11, 12]], [0.22, [74, 54, 49]], [0.52, [154, 132, 118]], [0.8, [220, 198, 180]], [0.94, [246, 232, 214]], [1.0, [255, 248, 234]]],
+      irisStops: [[0.0, [36, 5, 6]], [0.3, [148, 24, 20]], [0.64, [230, 72, 48]], [0.88, [255, 138, 86]], [1.0, [255, 214, 174]]],
+      veinStops: [[0.0, [74, 7, 9]], [0.4, [158, 18, 20]], [0.75, [224, 46, 42]], [1.0, [252, 118, 98]]],
+      socketStops: [[0.0, [22, 4, 5]], [0.34, [88, 14, 16]], [0.68, [164, 34, 34]], [0.9, [224, 96, 86]], [1.0, [250, 162, 148]]],
     },
     {
-      name: 'Abyss',
-      swatch: 'radial-gradient(circle at 35% 35%, #ff3b6b, #b01038 62%, #181c28)',
-      glowRgb: '120, 12, 42',
-      glowAlpha: 0.14,
-      veinStrength: 0.9,
-      fleshStrength: 0.24,
-      scleraStops: [
-        [0.0, [10, 13, 20]],
-        [0.26, [44, 52, 66]],
-        [0.56, [118, 130, 146]],
-        [0.84, [198, 210, 224]],
-        [1.0, [244, 250, 255]],
-      ],
-      irisStops: [
-        [0.0, [28, 4, 14]],
-        [0.35, [142, 10, 44]],
-        [0.72, [238, 24, 68]],
-        [0.92, [255, 92, 124]],
-        [1.0, [255, 182, 198]],
-      ],
-      veinStops: [
-        [0.0, [58, 6, 24]],
-        [0.45, [154, 14, 52]],
-        [0.82, [236, 30, 74]],
-        [1.0, [255, 104, 134]],
-      ],
-      socketStops: [
-        [0.0, [10, 12, 18]],
-        [0.42, [34, 36, 48]],
-        [0.76, [84, 72, 86]],
-        [1.0, [172, 160, 174]],
-      ],
+      name: 'Abyss', swatch: 'radial-gradient(circle at 35% 35%, #ff3b6b, #b01038 62%, #181c28)',
+      glowRgb: '122, 12, 42', glowAlpha: 0.16, veinStrength: 0.95, fleshStrength: 0.28, slabTint: 0.24,
+      scleraStops: [[0.0, [8, 11, 18]], [0.24, [40, 48, 64]], [0.54, [114, 126, 144]], [0.82, [196, 208, 224]], [1.0, [246, 252, 255]]],
+      irisStops: [[0.0, [24, 3, 12]], [0.32, [136, 10, 42]], [0.68, [238, 22, 66]], [0.9, [255, 92, 126]], [1.0, [255, 192, 208]]],
+      veinStops: [[0.0, [50, 5, 22]], [0.42, [148, 12, 50]], [0.78, [236, 28, 72]], [1.0, [255, 112, 140]]],
+      socketStops: [[0.0, [9, 11, 17]], [0.4, [32, 35, 48]], [0.74, [84, 68, 86]], [1.0, [178, 164, 180]]],
     },
     {
-      name: 'Ash',
-      swatch: 'radial-gradient(circle at 35% 35%, #f2f2f2, #7a7a82 65%, #18181c)',
-      glowRgb: '110, 24, 30',
-      glowAlpha: 0.08,
-      veinStrength: 0.48,
-      fleshStrength: 0.08,
-      scleraStops: [
-        [0.0, [12, 12, 14]],
-        [0.26, [52, 52, 56]],
-        [0.56, [132, 132, 136]],
-        [0.84, [208, 208, 212]],
-        [1.0, [252, 252, 254]],
-      ],
-      irisStops: [
-        [0.0, [24, 6, 8]],
-        [0.36, [108, 18, 24]],
-        [0.74, [186, 36, 46]],
-        [1.0, [240, 122, 126]],
-      ],
-      veinStops: [
-        [0.0, [54, 14, 18]],
-        [0.5, [124, 28, 34]],
-        [1.0, [196, 68, 74]],
-      ],
-      socketStops: [
-        [0.0, [10, 10, 12]],
-        [0.45, [42, 42, 46]],
-        [0.8, [104, 104, 110]],
-        [1.0, [188, 188, 194]],
-      ],
+      name: 'Ash', swatch: 'radial-gradient(circle at 35% 35%, #f2f2f2, #7a7a82 65%, #18181c)',
+      glowRgb: '110, 22, 28', glowAlpha: 0.09, veinStrength: 0.54, fleshStrength: 0.12, slabTint: 0.12,
+      scleraStops: [[0.0, [10, 10, 12]], [0.24, [48, 48, 52]], [0.54, [128, 128, 134]], [0.82, [206, 206, 212]], [1.0, [252, 252, 255]]],
+      irisStops: [[0.0, [22, 5, 7]], [0.34, [106, 16, 22]], [0.72, [190, 34, 44]], [1.0, [244, 126, 130]]],
+      veinStops: [[0.0, [48, 12, 16]], [0.48, [122, 26, 32]], [1.0, [202, 72, 78]]],
+      socketStops: [[0.0, [9, 9, 11]], [0.44, [40, 40, 44]], [0.78, [104, 104, 110]], [1.0, [190, 190, 196]]],
     },
   ];
 
-  // Pre-bake 256-entry RGB lookup tables per ramp for ultra-fast smooth gradients at 60fps
   function bakeRamp(stops) {
     const lut = new Uint8Array(256 * 3);
     for (let i = 0; i < 256; i++) {
       const t = i / 255;
-      let s0 = stops[0];
-      let s1 = stops[stops.length - 1];
+      let s0 = stops[0], s1 = stops[stops.length - 1];
       for (let j = 0; j < stops.length - 1; j++) {
-        if (t >= stops[j][0] && t <= stops[j + 1][0]) {
-          s0 = stops[j];
-          s1 = stops[j + 1];
-          break;
-        }
+        if (t >= stops[j][0] && t <= stops[j + 1][0]) { s0 = stops[j]; s1 = stops[j + 1]; break; }
       }
-      const span = Math.max(s1[0] - s0[0], 1e-5);
-      const localT = clamp((t - s0[0]) / span, 0, 1);
-      // Smooth cubic interpolation between stops for silky tonal continuity
+      const localT = clamp((t - s0[0]) / Math.max(s1[0] - s0[0], 1e-5), 0, 1);
       const st = localT * localT * (3 - 2 * localT);
       lut[i * 3] = Math.round(s0[1][0] + (s1[1][0] - s0[1][0]) * st);
       lut[i * 3 + 1] = Math.round(s0[1][1] + (s1[1][1] - s0[1][1]) * st);
@@ -187,1153 +111,1100 @@
   }
 
   PALETTES.forEach((p) => {
-    p.scleraLut = bakeRamp(p.scleraStops);
-    p.irisLut = bakeRamp(p.irisStops);
-    p.veinLut = bakeRamp(p.veinStops);
-    p.socketLut = bakeRamp(p.socketStops);
+    p.scleraLut = bakeRamp(p.scleraStops); p.irisLut = bakeRamp(p.irisStops);
+    p.veinLut = bakeRamp(p.veinStops); p.socketLut = bakeRamp(p.socketStops);
   });
 
-  const TREMOR_LEVELS = [
-    { name: 'High', mult: 1.0 },
-    { name: 'Extreme', mult: 1.7 },
-    { name: 'Low', mult: 0.42 },
-  ];
+  const TREMOR_LEVELS = [{ name: 'High', mult: 1.0 }, { name: 'Extreme', mult: 1.65 }, { name: 'Low', mult: 0.44 }];
 
-  // ---- Procedural Bloodshot Vein Map (256x256 in Eyeball UV Space) ----
-  const VEIN_SIZE = 256;
+  // ---- High-Res Dual-Tier Bloodshot Vein Map (384x384) ----
+  const VEIN_SIZE = 384, VEIN_HALF = 192;
   const veinMap = new Float32Array(VEIN_SIZE * VEIN_SIZE);
+  const veinDepthMap = new Float32Array(VEIN_SIZE * VEIN_SIZE);
 
-  function buildVeinMap() {
-    let seed = 133742;
-    const rand = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
-
-    function splat(fx, fy, radius, strength) {
-      const ix0 = Math.max(0, Math.floor(fx - radius));
-      const ix1 = Math.min(VEIN_SIZE - 1, Math.ceil(fx + radius));
-      const iy0 = Math.max(0, Math.floor(fy - radius));
-      const iy1 = Math.min(VEIN_SIZE - 1, Math.ceil(fy + radius));
+  (function buildVeinMap() {
+    let seed = 1337429;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    function splat(fx, fy, radius, strength, capF) {
+      const ix0 = Math.max(0, Math.floor(fx - radius)), ix1 = Math.min(VEIN_SIZE - 1, Math.ceil(fx + radius));
+      const iy0 = Math.max(0, Math.floor(fy - radius)), iy1 = Math.min(VEIN_SIZE - 1, Math.ceil(fy + radius));
       const r2 = radius * radius;
       for (let y = iy0; y <= iy1; y++) {
-        const dy = y - fy;
-        const rowOff = y * VEIN_SIZE;
+        const dy = y - fy, rowOff = y * VEIN_SIZE;
         for (let x = ix0; x <= ix1; x++) {
-          const dx = x - fx;
-          const d2 = dx * dx + dy * dy;
+          const dx = x - fx, d2 = dx * dx + dy * dy;
           if (d2 < r2) {
-            const falloff = 1 - Math.sqrt(d2) / radius;
-            const val = falloff * strength;
-            if (val > veinMap[rowOff + x]) {
-              veinMap[rowOff + x] = val;
-            }
+            const val = (1 - Math.sqrt(d2) / radius) * strength, idx = rowOff + x;
+            if (val > veinMap[idx]) { veinMap[idx] = val; veinDepthMap[idx] = capF; }
           }
         }
       }
     }
-
     function growVein(x, y, angle, length, thickness, strength, depth) {
-      let cx = x;
-      let cy = y;
-      let curAngle = angle;
-      const steps = Math.max(4, Math.floor(length));
-
+      let cx = x, cy = y, curAngle = angle;
+      const steps = Math.max(5, Math.floor(length));
       for (let i = 0; i < steps; i++) {
-        const progress = i / steps;
-        curAngle += (rand() - 0.5) * 0.62;
-        cx += Math.cos(curAngle) * 1.45;
-        cy += Math.sin(curAngle) * 1.45;
-
-        const distCenter = Math.hypot(cx - 128, cy - 128);
-        if (distCenter < 24 || cx < 2 || cx > VEIN_SIZE - 3 || cy < 2 || cy > VEIN_SIZE - 3) {
-          break;
-        }
-
-        const curThick = thickness * (1 - progress * 0.55);
-        const curStr = strength * (1 - progress * 0.42);
-        splat(cx, cy, Math.max(0.85, curThick), curStr);
-
-        if (depth < 3 && i > 3 && rand() < 0.145) {
-          const forkSign = rand() < 0.5 ? -1 : 1;
-          const forkAngle = curAngle + forkSign * (0.42 + rand() * 0.55);
-          growVein(
-            cx,
-            cy,
-            forkAngle,
-            length * (0.46 + rand() * 0.3),
-            curThick * 0.72,
-            curStr * 0.85,
-            depth + 1
-          );
+        const p = i / steps;
+        curAngle += (rand() - 0.5) * (0.58 + depth * 0.14);
+        cx += Math.cos(curAngle) * 1.5; cy += Math.sin(curAngle) * 1.5;
+        if (Math.hypot(cx - VEIN_HALF, cy - VEIN_HALF) < 30 || cx < 2 || cx > VEIN_SIZE - 3 || cy < 2 || cy > VEIN_SIZE - 3) break;
+        const curThick = thickness * (1 - p * 0.52), curStr = strength * (1 - p * 0.36);
+        splat(cx, cy, Math.max(0.85, curThick), curStr, clamp(depth * 0.28 + p * 0.45, 0, 1));
+        if (depth < 4 && i > 3 && rand() < (depth === 0 ? 0.17 : 0.13)) {
+          growVein(cx, cy, curAngle + (rand() < 0.5 ? -1 : 1) * (0.36 + rand() * 0.62), length * (0.48 + rand() * 0.32), curThick * 0.68, curStr * 0.85, depth + 1);
         }
       }
     }
-
-    const numRoots = 38;
-    for (let i = 0; i < numRoots; i++) {
-      let angle;
-      if (i < 24) {
-        const side = i % 2 === 0 ? 0 : Math.PI;
-        angle = side + (rand() - 0.5) * 1.35;
-      } else {
-        angle = rand() * Math.PI * 2;
-      }
-
-      const startR = 96 + rand() * 26;
-      const sx = 128 + Math.cos(angle) * startR;
-      const sy = 128 + Math.sin(angle) * startR;
-      const inwardAngle = angle + Math.PI + (rand() - 0.5) * 0.45;
-      const len = 36 + rand() * 46;
-      const thick = 1.65 + rand() * 1.5;
-      const str = 0.78 + rand() * 0.22;
-      growVein(sx, sy, inwardAngle, len, thick, str, 0);
+    for (let i = 0; i < 68; i++) {
+      const angle = i < 42 ? (i % 2 === 0 ? 0 : Math.PI) + (rand() - 0.5) * 1.48 : rand() * Math.PI * 2;
+      const startR = 142 + rand() * 44;
+      growVein(VEIN_HALF + Math.cos(angle) * startR, VEIN_HALF + Math.sin(angle) * startR, angle + Math.PI + (rand() - 0.5) * 0.48, 52 + rand() * 72, i < 24 ? 2.3 + rand() * 1.8 : 1.15 + rand() * 1.1, 0.78 + rand() * 0.22, i < 24 ? 0 : 1);
     }
+  })();
+
+  function sampleVeinIdx(u, v) {
+    const px = ((u * 0.5 + 0.5) * (VEIN_SIZE - 1)) | 0, py = ((v * 0.5 + 0.5) * (VEIN_SIZE - 1)) | 0;
+    if (px < 0 || px >= VEIN_SIZE || py < 0 || py >= VEIN_SIZE) return -1;
+    return py * VEIN_SIZE + px;
   }
 
-  buildVeinMap();
-
-  function sampleVein(u, v) {
-    const px = Math.floor((u * 0.5 + 0.5) * (VEIN_SIZE - 1));
-    const py = Math.floor((v * 0.5 + 0.5) * (VEIN_SIZE - 1));
-    if (px < 0 || px >= VEIN_SIZE || py < 0 || py >= VEIN_SIZE) return 0;
-    return veinMap[py * VEIN_SIZE + px];
-  }
-
-  // ---- 5-Eye Irregular Cluster Blueprint (1 Main + 4 Small Distorted Eyes) ----
+  // ---- 25-Eye Colonial Wall Blueprint ----
   const EYE_SPECS = [
-    {
-      id: 'main',
-      isMain: true,
-      ox: 0.0,
-      oy: 0.02,
-      scaleW: 1.0,
-      aspectH: 0.52,
-      tilt: -0.12,
-      archExp: 1.15,
-      asym: 0.09,
-      upperMul: 1.02,
-      lowerMul: 0.94,
-      waveFreq: 5.2,
-      waveAmp: 0.035,
-      wavePhase: 0.6,
-      irisRatio: 0.34,
-      necroticRatio: 0.52,
-      veinRot: 0.0,
-      freqX: 67.3,
-      freqY: 79.1,
-    },
-    {
-      id: 'sat_ul',
-      isMain: false,
-      ox: -0.82,
-      oy: -0.66,
-      scaleW: 0.46,
-      aspectH: 0.43,
-      tilt: 0.36,
-      archExp: 1.38,
-      asym: -0.24,
-      upperMul: 1.18,
-      lowerMul: 0.76,
-      waveFreq: 6.9,
-      waveAmp: 0.1,
-      wavePhase: 1.7,
-      irisRatio: 0.39,
-      necroticRatio: 0.58,
-      veinRot: 1.15,
-      freqX: 83.7,
-      freqY: 97.3,
-    },
-    {
-      id: 'sat_ur',
-      isMain: false,
-      ox: 0.92,
-      oy: -0.62,
-      scaleW: 0.36,
-      aspectH: 0.72,
-      tilt: -0.44,
-      archExp: 0.82,
-      asym: 0.28,
-      upperMul: 1.04,
-      lowerMul: 1.16,
-      waveFreq: 5.4,
-      waveAmp: 0.09,
-      wavePhase: 3.1,
-      irisRatio: 0.32,
-      necroticRatio: 0.5,
-      veinRot: 2.42,
-      freqX: 91.1,
-      freqY: 71.9,
-    },
-    {
-      id: 'sat_ll',
-      isMain: false,
-      ox: -0.8,
-      oy: 0.62,
-      scaleW: 0.33,
-      aspectH: 0.6,
-      tilt: -0.5,
-      archExp: 1.04,
-      asym: 0.34,
-      upperMul: 0.82,
-      lowerMul: 1.24,
-      waveFreq: 7.6,
-      waveAmp: 0.12,
-      wavePhase: 4.5,
-      irisRatio: 0.37,
-      necroticRatio: 0.56,
-      veinRot: 3.9,
-      freqX: 103.5,
-      freqY: 88.2,
-    },
-    {
-      id: 'sat_lr',
-      isMain: false,
-      ox: 0.78,
-      oy: 0.66,
-      scaleW: 0.5,
-      aspectH: 0.37,
-      tilt: 0.25,
-      archExp: 1.32,
-      asym: -0.28,
-      upperMul: 1.14,
-      lowerMul: 0.8,
-      waveFreq: 6.1,
-      waveAmp: 0.11,
-      wavePhase: 2.3,
-      irisRatio: 0.42,
-      necroticRatio: 0.62,
-      veinRot: 5.15,
-      freqX: 74.9,
-      freqY: 109.4,
-    },
+    { ox: 0.0, oy: 0.01, scaleW: 1.0, aspectH: 0.52, tilt: -0.09, archExp: 1.14, asym: 0.09, upperMul: 1.05, lowerMul: 0.96, waveFreq: 5.2, waveAmp: 0.036, wavePhase: 0.6, irisRatio: 0.32, necroticRatio: 0.5, veinRot: 0.0, caruncleSide: -1, freqX: 29.3, freqY: 35.1, wakeDelay: 0.45, emergeDur: 0.95, peelDelay: 0.7, peelDur: 1.15, isMain: true, polycoria: true, polyAngle: 0.18 },
+    { ox: -0.86, oy: -0.68, scaleW: 0.47, aspectH: 0.44, tilt: 0.34, archExp: 1.34, asym: -0.22, upperMul: 1.16, lowerMul: 0.78, waveFreq: 6.8, waveAmp: 0.09, wavePhase: 1.7, irisRatio: 0.36, necroticRatio: 0.56, veinRot: 1.1, caruncleSide: 1, freqX: 34.7, freqY: 41.3, wakeDelay: 2.5, emergeDur: 0.72, peelDelay: 0.44, peelDur: 0.82, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 0.86, oy: 0.68, scaleW: 0.5, aspectH: 0.4, tilt: 0.24, archExp: 1.28, asym: -0.26, upperMul: 1.12, lowerMul: 0.82, waveFreq: 6.1, waveAmp: 0.1, wavePhase: 2.3, irisRatio: 0.39, necroticRatio: 0.59, veinRot: 5.1, caruncleSide: -1, freqX: 31.9, freqY: 44.4, wakeDelay: 3.6, emergeDur: 0.68, peelDelay: 0.4, peelDur: 0.76, isMain: false, polycoria: true, polyAngle: -0.35 },
+    { ox: 0.94, oy: -0.64, scaleW: 0.38, aspectH: 0.72, tilt: -0.42, archExp: 0.84, asym: 0.26, upperMul: 1.05, lowerMul: 1.15, waveFreq: 5.4, waveAmp: 0.085, wavePhase: 3.1, irisRatio: 0.32, necroticRatio: 0.5, veinRot: 2.4, caruncleSide: -1, freqX: 38.1, freqY: 31.9, wakeDelay: 4.5, emergeDur: 0.62, peelDelay: 0.34, peelDur: 0.7, isMain: false, polycoria: true, polyAngle: 1.15 },
+    { ox: -0.84, oy: 0.66, scaleW: 0.37, aspectH: 0.58, tilt: -0.46, archExp: 1.04, asym: 0.32, upperMul: 0.84, lowerMul: 1.22, waveFreq: 7.5, waveAmp: 0.11, wavePhase: 4.5, irisRatio: 0.35, necroticRatio: 0.54, veinRot: 3.9, caruncleSide: 1, freqX: 42.5, freqY: 37.2, wakeDelay: 5.3, emergeDur: 0.58, peelDelay: 0.3, peelDur: 0.66, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -1.72, oy: -0.04, scaleW: 0.56, aspectH: 0.54, tilt: 0.14, archExp: 1.1, asym: 0.18, upperMul: 1.08, lowerMul: 0.94, waveFreq: 5.8, waveAmp: 0.06, wavePhase: 0.9, irisRatio: 0.34, necroticRatio: 0.53, veinRot: 0.65, caruncleSide: 1, freqX: 30.1, freqY: 39.8, wakeDelay: 6.0, emergeDur: 0.55, peelDelay: 0.27, peelDur: 0.62, isMain: false, polycoria: true, polyAngle: 0.55 },
+    { ox: 1.74, oy: 0.06, scaleW: 0.58, aspectH: 0.5, tilt: -0.2, archExp: 1.18, asym: -0.16, upperMul: 0.98, lowerMul: 1.06, waveFreq: 6.3, waveAmp: 0.07, wavePhase: 2.9, irisRatio: 0.33, necroticRatio: 0.52, veinRot: 4.3, caruncleSide: -1, freqX: 36.4, freqY: 33.5, wakeDelay: 6.62, emergeDur: 0.52, peelDelay: 0.25, peelDur: 0.58, isMain: false, polycoria: true, polyAngle: -0.68 },
+    { ox: 0.05, oy: -0.98, scaleW: 0.46, aspectH: 0.48, tilt: 0.07, archExp: 1.2, asym: -0.15, upperMul: 0.92, lowerMul: 1.12, waveFreq: 6.5, waveAmp: 0.075, wavePhase: 5.1, irisRatio: 0.35, necroticRatio: 0.54, veinRot: 1.9, caruncleSide: -1, freqX: 39.2, freqY: 34.6, wakeDelay: 7.15, emergeDur: 0.5, peelDelay: 0.22, peelDur: 0.55, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -0.06, oy: 0.98, scaleW: 0.48, aspectH: 0.47, tilt: -0.12, archExp: 1.16, asym: 0.2, upperMul: 1.14, lowerMul: 0.88, waveFreq: 5.9, waveAmp: 0.08, wavePhase: 3.7, irisRatio: 0.34, necroticRatio: 0.53, veinRot: 3.15, caruncleSide: 1, freqX: 33.8, freqY: 42.2, wakeDelay: 7.62, emergeDur: 0.48, peelDelay: 0.2, peelDur: 0.52, isMain: false, polycoria: true, polyAngle: 0.08 },
+    { ox: -1.82, oy: -0.88, scaleW: 0.44, aspectH: 0.52, tilt: -0.3, archExp: 1.06, asym: 0.24, upperMul: 1.06, lowerMul: 0.98, waveFreq: 7.1, waveAmp: 0.09, wavePhase: 1.2, irisRatio: 0.35, necroticRatio: 0.55, veinRot: 5.6, caruncleSide: 1, freqX: 44.3, freqY: 36.7, wakeDelay: 8.05, emergeDur: 0.46, peelDelay: 0.19, peelDur: 0.5, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 1.82, oy: 0.9, scaleW: 0.42, aspectH: 0.62, tilt: -0.36, archExp: 0.92, asym: -0.26, upperMul: 0.94, lowerMul: 1.14, waveFreq: 6.4, waveAmp: 0.095, wavePhase: 4.1, irisRatio: 0.33, necroticRatio: 0.52, veinRot: 2.05, caruncleSide: -1, freqX: 35.1, freqY: 46.4, wakeDelay: 8.44, emergeDur: 0.44, peelDelay: 0.18, peelDur: 0.48, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 1.84, oy: -0.84, scaleW: 0.46, aspectH: 0.44, tilt: 0.34, archExp: 1.3, asym: -0.22, upperMul: 1.16, lowerMul: 0.84, waveFreq: 7.3, waveAmp: 0.085, wavePhase: 0.4, irisRatio: 0.38, necroticRatio: 0.58, veinRot: 4.85, caruncleSide: -1, freqX: 40.6, freqY: 32.2, wakeDelay: 8.8, emergeDur: 0.42, peelDelay: 0.17, peelDur: 0.46, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -1.78, oy: 0.9, scaleW: 0.47, aspectH: 0.43, tilt: 0.28, archExp: 1.26, asym: 0.22, upperMul: 0.9, lowerMul: 1.12, waveFreq: 6.7, waveAmp: 0.09, wavePhase: 2.6, irisRatio: 0.37, necroticRatio: 0.57, veinRot: 0.95, caruncleSide: 1, freqX: 32.4, freqY: 40.9, wakeDelay: 9.12, emergeDur: 0.4, peelDelay: 0.16, peelDur: 0.44, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -1.12, oy: -1.22, scaleW: 0.3, aspectH: 0.58, tilt: 0.5, archExp: 0.98, asym: -0.3, upperMul: 1.12, lowerMul: 0.92, waveFreq: 8.1, waveAmp: 0.11, wavePhase: 3.3, irisRatio: 0.38, necroticRatio: 0.58, veinRot: 3.45, caruncleSide: 1, freqX: 46.2, freqY: 38.1, wakeDelay: 9.4, emergeDur: 0.38, peelDelay: 0.15, peelDur: 0.42, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 1.14, oy: -1.2, scaleW: 0.31, aspectH: 0.48, tilt: -0.45, archExp: 1.18, asym: 0.28, upperMul: 1.04, lowerMul: 1.06, waveFreq: 7.8, waveAmp: 0.1, wavePhase: 1.5, irisRatio: 0.4, necroticRatio: 0.6, veinRot: 1.62, caruncleSide: -1, freqX: 37.8, freqY: 47.6, wakeDelay: 9.65, emergeDur: 0.38, peelDelay: 0.15, peelDur: 0.42, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -1.14, oy: 1.22, scaleW: 0.32, aspectH: 0.46, tilt: -0.32, archExp: 1.22, asym: 0.3, upperMul: 0.88, lowerMul: 1.18, waveFreq: 7.4, waveAmp: 0.1, wavePhase: 4.9, irisRatio: 0.39, necroticRatio: 0.59, veinRot: 5.4, caruncleSide: 1, freqX: 43.4, freqY: 34.3, wakeDelay: 9.88, emergeDur: 0.36, peelDelay: 0.14, peelDur: 0.4, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 1.16, oy: 1.2, scaleW: 0.29, aspectH: 0.64, tilt: 0.42, archExp: 0.88, asym: -0.28, upperMul: 1.1, lowerMul: 1.04, waveFreq: 8.3, waveAmp: 0.11, wavePhase: 0.8, irisRatio: 0.36, necroticRatio: 0.55, veinRot: 2.8, caruncleSide: -1, freqX: 36.2, freqY: 48.5, wakeDelay: 10.1, emergeDur: 0.36, peelDelay: 0.14, peelDur: 0.4, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -2.52, oy: -0.42, scaleW: 0.38, aspectH: 0.54, tilt: 0.4, archExp: 1.08, asym: 0.22, upperMul: 1.06, lowerMul: 0.96, waveFreq: 6.6, waveAmp: 0.085, wavePhase: 2.1, irisRatio: 0.36, necroticRatio: 0.56, veinRot: 4.15, caruncleSide: 1, freqX: 41.7, freqY: 33.9, wakeDelay: 10.3, emergeDur: 0.35, peelDelay: 0.13, peelDur: 0.38, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 2.52, oy: 0.42, scaleW: 0.38, aspectH: 0.5, tilt: -0.36, archExp: 1.16, asym: -0.24, upperMul: 0.96, lowerMul: 1.08, waveFreq: 6.9, waveAmp: 0.09, wavePhase: 5.5, irisRatio: 0.36, necroticRatio: 0.56, veinRot: 1.35, caruncleSide: -1, freqX: 34.6, freqY: 43.8, wakeDelay: 10.48, emergeDur: 0.35, peelDelay: 0.13, peelDur: 0.38, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -1.24, oy: -0.36, scaleW: 0.23, aspectH: 0.48, tilt: -0.28, archExp: 1.24, asym: 0.26, upperMul: 1.08, lowerMul: 0.9, waveFreq: 8.5, waveAmp: 0.12, wavePhase: 1.1, irisRatio: 0.41, necroticRatio: 0.62, veinRot: 2.6, caruncleSide: 1, freqX: 48.1, freqY: 39.4, wakeDelay: 10.66, emergeDur: 0.34, peelDelay: 0.12, peelDur: 0.36, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 1.25, oy: 0.36, scaleW: 0.23, aspectH: 0.52, tilt: 0.3, archExp: 1.14, asym: -0.28, upperMul: 0.92, lowerMul: 1.12, waveFreq: 8.2, waveAmp: 0.11, wavePhase: 3.9, irisRatio: 0.4, necroticRatio: 0.6, veinRot: 0.45, caruncleSide: -1, freqX: 39.7, freqY: 50.2, wakeDelay: 10.82, emergeDur: 0.34, peelDelay: 0.12, peelDur: 0.36, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -0.46, oy: -1.36, scaleW: 0.26, aspectH: 0.54, tilt: -0.22, archExp: 1.04, asym: -0.24, upperMul: 1.04, lowerMul: 1.04, waveFreq: 7.9, waveAmp: 0.1, wavePhase: 2.4, irisRatio: 0.38, necroticRatio: 0.58, veinRot: 4.9, caruncleSide: 1, freqX: 44.8, freqY: 36.1, wakeDelay: 10.98, emergeDur: 0.32, peelDelay: 0.12, peelDur: 0.36, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 0.5, oy: 1.36, scaleW: 0.26, aspectH: 0.52, tilt: 0.2, archExp: 1.12, asym: 0.25, upperMul: 1.1, lowerMul: 0.94, waveFreq: 7.6, waveAmp: 0.1, wavePhase: 5.2, irisRatio: 0.38, necroticRatio: 0.58, veinRot: 1.75, caruncleSide: -1, freqX: 35.9, freqY: 45.7, wakeDelay: 11.12, emergeDur: 0.32, peelDelay: 0.12, peelDur: 0.36, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: -2.48, oy: 0.46, scaleW: 0.34, aspectH: 0.48, tilt: -0.34, archExp: 1.18, asym: -0.2, upperMul: 0.94, lowerMul: 1.1, waveFreq: 7.0, waveAmp: 0.09, wavePhase: 0.7, irisRatio: 0.37, necroticRatio: 0.57, veinRot: 3.1, caruncleSide: 1, freqX: 42.3, freqY: 35.4, wakeDelay: 11.26, emergeDur: 0.32, peelDelay: 0.12, peelDur: 0.36, isMain: false, polycoria: false, polyAngle: 0 },
+    { ox: 2.5, oy: -0.46, scaleW: 0.34, aspectH: 0.52, tilt: 0.32, archExp: 1.1, asym: 0.22, upperMul: 1.08, lowerMul: 0.96, waveFreq: 7.2, waveAmp: 0.09, wavePhase: 4.3, irisRatio: 0.37, necroticRatio: 0.57, veinRot: 5.7, caruncleSide: -1, freqX: 37.1, freqY: 46.8, wakeDelay: 11.4, emergeDur: 0.32, peelDelay: 0.12, peelDur: 0.36, isMain: false, polycoria: false, polyAngle: 0 },
   ];
 
-  function createEyeInstance(spec, index) {
-    return {
-      spec,
-      cosT: Math.cos(-spec.tilt),
-      sinT: Math.sin(-spec.tilt),
-      cosV: Math.cos(spec.veinRot),
-      sinV: Math.sin(spec.veinRot),
+  const TOTAL_EYES = EYE_SPECS.length;
+  const CLIMAX_LOCK_TIME = 12.25;
 
-      cx: 0,
-      cy: 0,
-      halfW: 100,
-      openHalfH: 50,
-      minX: 0,
-      maxX: 0,
-      minY: 0,
-      maxY: 0,
+  const eyes = EYE_SPECS.map((spec, index) => ({
+    spec, index,
+    cosT: Math.cos(-spec.tilt), sinT: Math.sin(-spec.tilt),
+    cosV: Math.cos(spec.veinRot), sinV: Math.sin(spec.veinRot),
+    cosP: Math.cos(spec.polyAngle), sinP: Math.sin(spec.polyAngle),
+    cx: 0, cy: 0, halfW: 100, openHalfH: 50,
+    invHalfW: 0.01, invOpenHalfH: 0.02, invEyeballR: 0.01,
+    minX: 0, maxX: 0, minY: 0, maxY: 0,
+    emergeAlpha: 0, peelAmount: 0, isAwake: false,
+    gazeX: 0, gazeY: 0, targetX: 0, targetY: 0,
+    autoTargetX: 0, autoTargetY: 0, velX: 0, velY: 0,
+    nextSaccadeTime: 0.5 + index * 0.16,
+    tremorX: 0, tremorY: 0, lidTwitchUpper: 0, lidTwitchLower: 0,
+    shakeX: 0, shakeY: 0, panicLevel: 0.36, spasmEndTime: 0,
+    nextSpasmTime: 3.0 + index * 0.65,
+    blinkAmount: 0, blinkState: 'open', blinkTimer: 0,
+    nextBlinkTime: 6.0 + index * 0.95 + Math.random() * 4.5,
+    halfBlinkMode: false, pupilScale: 0.88, targetPupilScale: 0.88,
+    strainWide: 0,
+    // Ocular recoil / poke distress
+    pokeHold: 0,
+    winceAmount: 0,
+    irritation: 0,
+    // Polycoria
+    polySplit: 0, polySplitTarget: 0, nextPolyTime: 5.5 + index * 1.4, polyHoldUntil: 0,
+    effGazeX: 0, effGazeY: 0, openFactor: 0, gazeLidShiftY: 0, upperArchH: 50, lowerArchH: 50,
+    irisLocalX: 0, irisLocalY: 0, eyeballR: 100, necroticOuterR: 25, irisOuterR: 17, pupilR: 8,
+    cosG: 1, sinG: 0, foreshorten: 1,
+  }));
 
-      gazeX: (Math.random() - 0.5) * 0.4,
-      gazeY: (Math.random() - 0.5) * 0.3,
-      targetX: 0,
-      targetY: 0,
-      autoTargetX: 0,
-      autoTargetY: 0,
-      velX: 0,
-      velY: 0,
-      nextSaccadeTime: 0.3 + index * 0.27,
+  // ---- Weeping Blood-Tear & Fissure Ooze Droplet Pool ----
+  const MAX_DROPS = 36;
+  const drops = Array.from({ length: MAX_DROPS }, () => ({
+    active: false, x: 0, y: 0, vy: 0, age: 0, maxAge: 3, trailCells: 6, intensity: 1,
+  }));
 
-      tremorX: 0,
-      tremorY: 0,
-      lidTwitchUpper: 0,
-      lidTwitchLower: 0,
-      shakeX: 0,
-      shakeY: 0,
-      panicLevel: 0.32,
-      spasmEndTime: 0,
-      nextSpasmTime: 1.8 + index * 1.15,
+  // ---- Offscreen Direct-Pixel Glyph Blitter (0, 1 + Pre-baked Subliminal Whisper Alphabet) ----
+  const bufCanvas = document.createElement('canvas');
+  const bufCtx = bufCanvas.getContext('2d');
+  let frameImg = null, pixels32 = null;
+  const glyph0 = { dx: null, dy: null, cov: null, len: 0 };
+  const glyph1 = { dx: null, dy: null, cov: null, len: 0 };
+  const charGlyphs = Object.create(null);
+  const WHISPER_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ'";
 
-      blinkAmount: 0,
-      blinkState: 'open',
-      blinkTimer: 0,
-      nextBlinkTime: 3.0 + index * 1.6 + Math.random() * 2.5,
-      halfBlinkMode: false,
+  function bakeGlyphMasks(cellW, cellH, fontSize) {
+    const tmp = document.createElement('canvas');
+    tmp.width = cellW; tmp.height = cellH;
+    const tctx = tmp.getContext('2d');
 
-      pupilScale: 0.92,
-      targetPupilScale: 0.92,
+    function bakeChar(ch, out) {
+      tctx.clearRect(0, 0, cellW, cellH);
+      tctx.fillStyle = '#ffffff';
+      tctx.font = `600 ${fontSize}px ui-monospace, 'JetBrains Mono', 'Cascadia Code', Consolas, monospace`;
+      tctx.textAlign = 'center'; tctx.textBaseline = 'middle';
+      tctx.fillText(ch, cellW * 0.5, cellH * 0.52);
+      const data = tctx.getImageData(0, 0, cellW, cellH).data;
+      const dxArr = [], dyArr = [], covArr = [];
+      for (let y = 0; y < cellH; y++) {
+        for (let x = 0; x < cellW; x++) {
+          const a = data[(y * cellW + x) * 4 + 3];
+          if (a >= 18) { dxArr.push(x); dyArr.push(y); covArr.push(a); }
+        }
+      }
+      out.dx = new Int8Array(dxArr); out.dy = new Int8Array(dyArr); out.cov = new Uint8Array(covArr); out.len = dxArr.length;
+    }
 
-      effGazeX: 0,
-      effGazeY: 0,
-      openFactor: 1,
-      gazeLidShiftY: 0,
-      upperArchH: 50,
-      lowerArchH: 50,
-      irisLocalX: 0,
-      irisLocalY: 0,
-      eyeballR: 100,
-      necroticOuterR: 25,
-      irisOuterR: 17,
-      pupilR: 8,
-      cosG: 1,
-      sinG: 0,
-      foreshorten: 1,
-    };
+    bakeChar('0', glyph0);
+    bakeChar('1', glyph1);
+    for (let i = 0; i < WHISPER_CHARS.length; i++) {
+      const ch = WHISPER_CHARS[i];
+      const g = { dx: null, dy: null, cov: null, len: 0 };
+      bakeChar(ch, g);
+      charGlyphs[ch] = g;
+    }
   }
-
-  const eyes = EYE_SPECS.map((spec, idx) => createEyeInstance(spec, idx));
 
   // ---- Global State ----
   const state = {
-    mode: 'hybrid',
-    paletteIndex: 0,
-    tremorIndex: 0,
-    uiHidden: false,
+    mode: 'hybrid', paletteIndex: 0, tremorIndex: 0, uiHidden: false,
+    width: 0, height: 0, cellW: 6, cellH: 8, fontSize: 8, cols: 0, rows: 0,
+    bits: null, bitPhase: null, bitSpeed: null, cellNoise: null,
+    slabBase: null, slabRedBoost: null, slabPhase: null, fissurePoints: [], rowEyes: [],
 
-    width: 0,
-    height: 0,
-    dpr: 1,
-    cellW: 8,
-    cellH: 11,
-    fontSize: 10,
-    cols: 0,
-    rows: 0,
+    mouseX: 0, mouseY: 0, lastMouseMoveTime: -99999, mouseInside: false,
+    leftAtTime: -99999,
+    seqTime: 0, climaxTriggered: false,
+    syncStareUntil: 0, nextSyncStareTime: 18.0,
 
-    bits: null,
-    bitPhase: null,
-    bitSpeed: null,
-    cellNoise: null,
+    // Fourth-wall psychological states
+    pokedEyeIndex: -1,
+    hiveProtectLevel: 0, // 0..1 rises when user pokes an eye -> all others glare inward!
+    caughtStareUntil: 0, // Triggered when user switches tab back or returns after being away
+    returnBannerUntil: 0,
 
-    mouseX: 0,
-    mouseY: 0,
-    lastMouseMoveTime: -99999,
-    mouseInside: false,
+    // Subliminal hidden binary whispers
+    whisperActive: false,
+    whisperText: '',
+    whisperRow: 0,
+    whisperCol: 0,
+    whisperStart: 0,
+    whisperEnd: 0,
+    nextWhisperTime: 7.5,
 
-    syncStareUntil: 0,
-    nextSyncStareTime: 5.5,
+    // Heartbeat & ambient lighting
+    heartPhase: 0, heartBpm: 62, heartPulse: 0,
+    roomLight: 1.0, darkBreath: 0.0,
+    flickerActive: false, flickerElapsed: 0, flickerDur: 0.6, flickerSeed: 0, nextFlickerTime: 7.5,
+    nextDropSpawn: 1.8,
 
-    glitchActive: false,
-    glitchRow: 0,
-    glitchBand: 2,
-    glitchEndTime: 0,
-    nextGlitchTime: 2.0,
-
-    lastFrameTime: 0,
-    elapsed: 0,
-    lastTelemetryUpdate: 0,
+    glitchActive: false, glitchRow: 0, glitchBand: 2, glitchEndTime: 0, nextGlitchTime: 3.2,
+    lastFrameTime: 0, elapsed: 0, lastTelemetryUpdate: 0,
   };
 
-  // ---- Helpers ----
-  function clamp(v, min, max) {
-    return v < min ? min : v > max ? max : v;
+  function triggerSubliminalWhisper(pool, preferredRow = -1, duration = 0) {
+    if (state.cols < 20 || state.rows < 12) return;
+    const text = pool[Math.floor(fastRand() * pool.length)];
+    const len = text.length;
+    if (len + 4 >= state.cols) return;
+
+    const minR = Math.floor(state.rows * 0.22);
+    const maxR = Math.floor(state.rows * 0.78);
+    const row = preferredRow >= minR && preferredRow <= maxR
+      ? preferredRow
+      : minR + Math.floor(fastRand() * Math.max(1, maxR - minR));
+    const minC = Math.max(2, Math.floor(state.cols * 0.18));
+    const maxC = Math.max(minC + 1, Math.min(state.cols - len - 2, Math.floor(state.cols * 0.82) - len));
+    const col = minC + Math.floor(fastRand() * Math.max(1, maxC - minC));
+
+    state.whisperActive = true;
+    state.whisperText = text;
+    state.whisperRow = row;
+    state.whisperCol = col;
+    state.whisperStart = state.elapsed;
+    state.whisperEnd = state.elapsed + (duration > 0 ? duration : 0.24 + fastRand() * 0.16);
   }
 
-  function smoothstep(edge0, edge1, x) {
-    const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-    return t * t * (3 - 2 * t);
+  function triggerReturnCaughtStare() {
+    if (state.seqTime < 3.5) return;
+    const now = state.elapsed;
+    state.caughtStareUntil = now + 1.85;
+    state.returnBannerUntil = now + 2.4;
+    // Brief eerie dimming + sharp subliminal whisper right as you come back!
+    state.flickerActive = true;
+    state.flickerElapsed = 0;
+    state.flickerDur = 0.42;
+    state.flickerSeed = fastRand() * 100;
+    for (let i = 0; i < eyes.length; i++) {
+      if (!eyes[i].isAwake) continue;
+      eyes[i].gazeX = 0; eyes[i].gazeY = 0; eyes[i].velX = 0; eyes[i].velY = 0;
+      eyes[i].spasmEndTime = Math.max(eyes[i].spasmEndTime, state.caughtStareUntil);
+      eyes[i].pupilScale = 0.56;
+      if (eyes[i].spec.polycoria) eyes[i].polySplit = 0.92;
+    }
+    triggerSubliminalWhisper(WHISPERS_RETURN, Math.floor(state.rows * 0.5), 0.36);
   }
 
-  function lerp(a, b, t) {
-    return a + (b - a) * t;
+  function buildColonialSlabField() {
+    const { cols, rows, cellW, cellH, width, height, cellNoise } = state;
+    const total = cols * rows;
+    state.slabBase = new Float32Array(total);
+    state.slabRedBoost = new Float32Array(total);
+    state.slabPhase = new Float32Array(total);
+    state.fissurePoints = [];
+
+    const tileW = clamp(Math.min(width, height) * 0.22, 108, 200), tileH = tileW * 0.68;
+    const gxCount = Math.ceil(width / tileW) + 3, gyCount = Math.ceil(height / tileH) + 3;
+    const ptsX = new Float32Array(gxCount * gyCount), ptsY = new Float32Array(gxCount * gyCount);
+    const ptsPhase = new Float32Array(gxCount * gyCount), ptsAngle = new Float32Array(gxCount * gyCount);
+
+    for (let gy = 0; gy < gyCount; gy++) {
+      const stagger = (gy % 2) * 0.44;
+      for (let gx = 0; gx < gxCount; gx++) {
+        const i = gy * gxCount + gx;
+        const h1 = hash2D(gx * 3.1 + 11.7, gy * 5.3 + 2.9), h2 = hash2D(gx * 7.7 + 4.2, gy * 2.1 + 9.4);
+        ptsX[i] = (gx - 1 + stagger + (h1 - 0.5) * 0.48) * tileW;
+        ptsY[i] = (gy - 1 + (h2 - 0.5) * 0.44) * tileH;
+        ptsPhase[i] = h1 * Math.PI * 2; ptsAngle[i] = (h2 - 0.5) * Math.PI;
+      }
+    }
+
+    const cx = width * 0.5, cy = height * 0.5, invRx = 1 / (width * 0.58), invRy = 1 / (height * 0.58);
+    for (let r = 0; r < rows; r++) {
+      const py = (r + 0.5) * cellH, baseGy = clamp(Math.floor(py / tileH) + 1, 1, gyCount - 2), rowOff = r * cols;
+      for (let c = 0; c < cols; c++) {
+        const idx = rowOff + c, px = (c + 0.5) * cellW;
+        const wx = px + Math.sin(py * 0.025) * 10 + Math.cos(px * 0.019) * 6;
+        const wy = py + Math.cos(px * 0.026) * 8 + Math.sin(py * 0.021) * 5;
+        const baseGx = clamp(Math.floor(px / tileW) + 1, 1, gxCount - 2);
+        let d1 = 1e9, d2 = 1e9, bestPhase = 0, bestAng = 0;
+        for (let oy = -1; oy <= 1; oy++) {
+          const gRow = (baseGy + oy) * gxCount;
+          for (let ox = -1; ox <= 1; ox++) {
+            const pIdx = gRow + baseGx + ox;
+            const dx = (wx - ptsX[pIdx]) / tileW, dy = (wy - ptsY[pIdx]) / tileH;
+            const dist = Math.hypot(dx, dy) * 0.7 + Math.max(Math.abs(dx), Math.abs(dy)) * 0.3;
+            if (dist < d1) { d2 = d1; d1 = dist; bestPhase = ptsPhase[pIdx]; bestAng = ptsAngle[pIdx]; }
+            else if (dist < d2) d2 = dist;
+          }
+        }
+        const edgeDelta = d2 - d1, seam = smoothstep(0.012, 0.13, edgeDelta);
+        if (edgeDelta < 0.022 && (c * 7 + r * 13) % 29 === 0 && py < height * 0.82 && state.fissurePoints.length < 64) {
+          state.fissurePoints.push(px, py);
+        }
+        if (((c + r) % 2 !== 0 && cellNoise[idx] >= 0.52) || seam <= 0.12) { state.slabBase[idx] = 0; continue; }
+        const radialReveal = clamp(1.18 - Math.hypot((px - cx) * invRx, (py - cy) * invRy) * 0.9, 0, 1);
+        const edgeBevel = smoothstep(0.12, 0.38, seam) * (1 - smoothstep(0.38, 0.88, seam));
+        const sCoord = wx * Math.cos(bestAng) + wy * Math.sin(bestAng), tCoord = -wx * Math.sin(bestAng) + wy * Math.cos(bestAng);
+        const striation = 0.5 + 0.32 * Math.sin(sCoord * 0.16 + Math.sin(tCoord * 0.05) * 2.2) + 0.18 * Math.cos(tCoord * 0.11);
+        const subVein = smoothstep(0.92, 0.995, 1 - Math.abs(Math.sin(wx * 0.045 + Math.sin(wy * 0.032) * 3.1))) * 0.7;
+        state.slabBase[idx] = clamp((0.1 + striation * 0.24 + edgeBevel * 0.32 + subVein * 0.18) * seam * radialReveal, 0, 0.48);
+        state.slabRedBoost[idx] = clamp(edgeBevel * 0.58 + subVein * 0.96, 0, 1);
+        state.slabPhase[idx] = bestPhase;
+      }
+    }
   }
 
-  function hash2D(x, y) {
-    const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-    return n - Math.floor(n);
+  function resetAwakeningSequence() {
+    state.seqTime = 0; state.climaxTriggered = false; state.syncStareUntil = 0; state.nextSyncStareTime = CLIMAX_LOCK_TIME + 9.0;
+    state.flickerActive = false; state.nextFlickerTime = 6.5;
+    state.caughtStareUntil = 0; state.returnBannerUntil = 0; state.whisperActive = false; state.pokedEyeIndex = -1; state.hiveProtectLevel = 0;
+    for (let i = 0; i < MAX_DROPS; i++) drops[i].active = false;
+    for (let i = 0; i < eyes.length; i++) {
+      const e = eyes[i];
+      e.emergeAlpha = 0; e.peelAmount = 0; e.isAwake = false; e.blinkState = 'open'; e.blinkAmount = 0; e.blinkTimer = 0;
+      e.nextBlinkTime = state.elapsed + e.spec.wakeDelay + 5.5 + fastRand() * 5.0;
+      e.gazeX = (fastRand() - 0.5) * 0.24; e.gazeY = (fastRand() - 0.5) * 0.2;
+      e.velX = 0; e.velY = 0; e.panicLevel = 0.44; e.spasmEndTime = 0;
+      e.targetPupilScale = 0.78; e.pupilScale = 0.78;
+      e.pokeHold = 0; e.winceAmount = 0; e.irritation = 0;
+      e.polySplit = 0; e.polySplitTarget = 0; e.nextPolyTime = state.elapsed + e.spec.wakeDelay + 4.5 + fastRand() * 5.5;
+    }
   }
 
-  // ---- Resize & Grid Initialization ----
   function resize() {
-    state.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    state.width = window.innerWidth;
-    state.height = window.innerHeight;
-
-    canvas.width = Math.floor(state.width * state.dpr);
-    canvas.height = Math.floor(state.height * state.dpr);
-    ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    state.width = window.innerWidth; state.height = window.innerHeight;
+    canvas.width = state.width; canvas.height = state.height;
+    bufCanvas.width = state.width; bufCanvas.height = state.height;
+    frameImg = bufCtx.createImageData(state.width, state.height);
+    pixels32 = new Uint32Array(frameImg.data.buffer);
 
     const minDim = Math.min(state.width, state.height);
-    state.fontSize = clamp(Math.round(minDim / 84), 7, 11);
-    state.cellW = Math.max(5, Math.round(state.fontSize * 0.74));
-    state.cellH = Math.max(7, Math.round(state.fontSize * 1.0));
+    state.fontSize = clamp(Math.round(minDim / 96), 7, 10);
+    state.cellW = Math.max(5, Math.round(state.fontSize * 0.72));
+    state.cellH = Math.max(7, Math.round(state.fontSize * 0.96));
+    bakeGlyphMasks(state.cellW, state.cellH, state.fontSize);
 
-    state.cols = Math.ceil(state.width / state.cellW) + 1;
-    state.rows = Math.ceil(state.height / state.cellH) + 1;
-
+    state.cols = Math.floor(state.width / state.cellW); state.rows = Math.floor(state.height / state.cellH);
     const total = state.cols * state.rows;
-    state.bits = new Uint8Array(total);
-    state.bitPhase = new Float32Array(total);
-    state.bitSpeed = new Float32Array(total);
-    state.cellNoise = new Float32Array(total);
-
+    state.bits = new Uint8Array(total); state.bitPhase = new Float32Array(total);
+    state.bitSpeed = new Float32Array(total); state.cellNoise = new Float32Array(total);
     for (let i = 0; i < total; i++) {
-      state.bits[i] = Math.random() > 0.5 ? 1 : 0;
-      state.bitPhase[i] = Math.random();
-      state.bitSpeed[i] = 0.8 + Math.random() * 4.5;
-      state.cellNoise[i] = Math.random();
+      state.bits[i] = fastRand() > 0.5 ? 1 : 0; state.bitPhase[i] = fastRand();
+      state.bitSpeed[i] = 0.8 + fastRand() * 4.2; state.cellNoise[i] = fastRand();
     }
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    state.rowEyes = new Array(state.rows);
+    for (let r = 0; r < state.rows; r++) state.rowEyes[r] = [];
+    buildColonialSlabField();
   }
 
-  // ---- Per-Eye Blink / Twitch ----
   function triggerEyeTwitch(eye, spasmBurst = true) {
-    if (eye.blinkState === 'open') {
-      eye.blinkState = 'closing';
-      eye.blinkTimer = 0;
-      eye.halfBlinkMode = Math.random() < 0.38;
-    }
-    if (spasmBurst) {
-      eye.spasmEndTime = Math.max(eye.spasmEndTime, state.elapsed + 0.55 + Math.random() * 0.6);
-      eye.targetPupilScale = 0.7;
-    }
+    if (!eye.isAwake) return;
+    if (eye.blinkState === 'open') { eye.blinkState = 'closing'; eye.blinkTimer = 0; eye.halfBlinkMode = fastRand() < 0.44; }
+    if (spasmBurst) { eye.spasmEndTime = Math.max(eye.spasmEndTime, state.elapsed + 0.55 + fastRand() * 0.6); eye.targetPupilScale = 0.66; }
   }
 
   function triggerClusterTwitch() {
-    eyes.forEach((eye, idx) => {
-      if (idx === 0) {
-        triggerEyeTwitch(eye, true);
-      } else {
-        setTimeout(() => triggerEyeTwitch(eye, true), 30 + idx * 32 + Math.random() * 45);
-      }
-    });
+    let delay = 0;
+    for (let i = 0; i < eyes.length; i++) {
+      const eye = eyes[i]; if (!eye.isAwake) continue;
+      const d = delay; delay += 18 + fastRand() * 20;
+      if (d === 0) triggerEyeTwitch(eye, true); else setTimeout(() => triggerEyeTwitch(eye, true), d);
+    }
+    if (!state.flickerActive && fastRand() < 0.55) {
+      state.flickerActive = true; state.flickerElapsed = 0; state.flickerDur = 0.38; state.flickerSeed = fastRand() * 100;
+    }
+    if (fastRand() < 0.5) triggerSubliminalWhisper(WHISPERS_AMBIENT);
   }
 
   function updateEyeBlink(eye, dt) {
-    if (eye.blinkState === 'open') {
-      if (state.elapsed >= eye.nextBlinkTime) {
-        triggerEyeTwitch(eye, Math.random() < 0.35);
-      }
-      eye.blinkAmount = 0;
-      return;
-    }
-
+    if (!eye.isAwake) { eye.blinkAmount = 0; return; }
+    if (eye.blinkState === 'open') { if (state.elapsed >= eye.nextBlinkTime) triggerEyeTwitch(eye, fastRand() < 0.3); eye.blinkAmount = 0; return; }
     eye.blinkTimer += dt;
-    const maxClose = eye.halfBlinkMode ? 0.58 : 0.96;
-
+    const maxClose = eye.halfBlinkMode ? 0.54 : 0.95;
     if (eye.blinkState === 'closing') {
-      const dur = eye.spec.isMain ? 0.06 : 0.05;
-      const t = clamp(eye.blinkTimer / dur, 0, 1);
-      eye.blinkAmount = t * t * maxClose;
-      if (t >= 1) {
-        eye.blinkState = 'hold';
-        eye.blinkTimer = 0;
-      }
+      const t = clamp(eye.blinkTimer / (eye.spec.isMain ? 0.065 : 0.055), 0, 1);
+      eye.blinkAmount = smootherstep(t) * maxClose;
+      if (t >= 1) { eye.blinkState = 'hold'; eye.blinkTimer = 0; }
     } else if (eye.blinkState === 'hold') {
       eye.blinkAmount = maxClose;
-      if (eye.blinkTimer >= 0.025) {
-        eye.blinkState = 'opening';
-        eye.blinkTimer = 0;
-      }
+      if (eye.blinkTimer >= 0.025) { eye.blinkState = 'opening'; eye.blinkTimer = 0; }
     } else if (eye.blinkState === 'opening') {
-      const dur = 0.11;
-      const t = clamp(eye.blinkTimer / dur, 0, 1);
-      eye.blinkAmount = maxClose * (1 - Math.pow(t, 0.7));
-      if (t >= 1) {
-        eye.blinkAmount = 0;
-        eye.blinkState = 'open';
-        eye.nextBlinkTime = state.elapsed + (eye.spec.isMain ? 4.4 : 2.8) + Math.random() * 5.8;
-      }
+      const t = clamp(eye.blinkTimer / 0.13, 0, 1);
+      eye.blinkAmount = maxClose * (1 - smootherstep(t));
+      if (t >= 1) { eye.blinkAmount = 0; eye.blinkState = 'open'; eye.nextBlinkTime = state.elapsed + (eye.spec.isMain ? 5.5 : 3.8) + fastRand() * 7.5; }
     }
   }
 
   function pickNextEyeTarget(eye) {
-    const roll = Math.random();
-    if (roll < 0.24) {
-      eye.autoTargetX = (Math.random() - 0.5) * 0.1;
-      eye.autoTargetY = (Math.random() - 0.5) * 0.1;
-      eye.nextSaccadeTime = state.elapsed + 1.0 + Math.random() * 1.8;
-      eye.targetPupilScale = 0.75 + Math.random() * 0.14;
-      if (Math.random() < 0.55) {
-        eye.spasmEndTime = state.elapsed + 0.6 + Math.random() * 0.8;
-      }
+    const roll = fastRand();
+    if (roll < 0.26) {
+      eye.autoTargetX = (fastRand() - 0.5) * 0.08; eye.autoTargetY = (fastRand() - 0.5) * 0.08;
+      eye.nextSaccadeTime = state.elapsed + 1.2 + fastRand() * 1.9; eye.targetPupilScale = 0.7 + fastRand() * 0.12;
+      if (fastRand() < 0.55) eye.spasmEndTime = state.elapsed + 0.6 + fastRand() * 0.8;
     } else if (roll < 0.74) {
-      const angle = Math.random() * Math.PI * 2;
-      const dist = 0.52 + Math.random() * 0.48;
-      eye.autoTargetX = Math.cos(angle) * dist;
-      eye.autoTargetY = Math.sin(angle) * dist * 0.8;
-      eye.nextSaccadeTime = state.elapsed + (eye.spec.isMain ? 0.45 : 0.28) + Math.random() * 1.1;
-      eye.targetPupilScale = 0.84 + Math.random() * 0.3;
+      const angle = fastRand() * Math.PI * 2, dist = 0.52 + fastRand() * 0.46;
+      eye.autoTargetX = Math.cos(angle) * dist; eye.autoTargetY = Math.sin(angle) * dist * 0.82;
+      eye.nextSaccadeTime = state.elapsed + (eye.spec.isMain ? 0.65 : 0.4) + fastRand() * 1.25; eye.targetPupilScale = 0.78 + fastRand() * 0.28;
     } else {
-      eye.autoTargetX = clamp(eye.gazeX + (Math.random() - 0.5) * 0.9, -0.95, 0.95);
-      eye.autoTargetY = clamp(eye.gazeY + (Math.random() - 0.5) * 0.65, -0.8, 0.8);
-      eye.nextSaccadeTime = state.elapsed + 0.2 + Math.random() * 0.45;
-      eye.targetPupilScale = 0.78 + Math.random() * 0.22;
+      eye.autoTargetX = clamp(eye.gazeX + (fastRand() - 0.5) * 0.85, -0.96, 0.96);
+      eye.autoTargetY = clamp(eye.gazeY + (fastRand() - 0.5) * 0.64, -0.82, 0.82);
+      eye.nextSaccadeTime = state.elapsed + 0.32 + fastRand() * 0.5; eye.targetPupilScale = 0.74 + fastRand() * 0.2;
     }
   }
 
-  // ---- Update Cluster Physics & Tremor ----
+  function spawnDropFromEye(eye) {
+    let slot = null;
+    for (let i = 0; i < MAX_DROPS; i++) if (!drops[i].active) { slot = drops[i]; break; }
+    if (!slot) return;
+    const localX = fastRand() < 0.64 ? eye.spec.caruncleSide * eye.halfW * 0.76 : (fastRand() - 0.5) * eye.halfW * 1.05;
+    const localY = eye.openHalfH * (0.42 + fastRand() * 0.44);
+    slot.x = eye.cx + localX * eye.cosT + localY * eye.sinT;
+    slot.y = eye.cy - localX * eye.sinT + localY * eye.cosT;
+    slot.vy = 20 + fastRand() * 28;
+    slot.trailCells = 5 + Math.floor(fastRand() * 7);
+    slot.intensity = 0.9 + fastRand() * 0.15;
+    slot.active = true; slot.age = 0; slot.maxAge = 2.4 + fastRand() * 2.5;
+  }
+
+  function spawnWeepDrop(openEyes) {
+    const fromFissure = openEyes.length === 0 || (state.fissurePoints.length > 4 && fastRand() < 0.34);
+    if (fromFissure && state.fissurePoints.length >= 2) {
+      let slot = null;
+      for (let i = 0; i < MAX_DROPS; i++) if (!drops[i].active) { slot = drops[i]; break; }
+      if (!slot) return;
+      const fIdx = Math.floor(fastRand() * (state.fissurePoints.length * 0.5)) * 2;
+      slot.x = state.fissurePoints[fIdx]; slot.y = state.fissurePoints[fIdx + 1];
+      slot.vy = 14 + fastRand() * 16; slot.trailCells = 4 + Math.floor(fastRand() * 5); slot.intensity = 0.62 + fastRand() * 0.26;
+      slot.active = true; slot.age = 0; slot.maxAge = 2.4 + fastRand() * 2.6;
+    } else if (openEyes.length > 0) {
+      spawnDropFromEye(openEyes[Math.floor(fastRand() * openEyes.length)]);
+    }
+  }
+
+  function updateDrops(dt, openEyes, avgPanic) {
+    const now = state.elapsed;
+    if (openEyes.length > 0 && now >= state.nextDropSpawn) {
+      spawnWeepDrop(openEyes);
+      state.nextDropSpawn = now + (0.28 + fastRand() * 0.55) * lerp(1.0, 0.42, clamp(avgPanic, 0, 1));
+    }
+    for (let i = 0; i < MAX_DROPS; i++) {
+      const d = drops[i]; if (!d.active) continue;
+      d.age += dt;
+      d.vy = Math.min(d.vy + (d.age < 0.35 ? 10 : 28) * dt, 78);
+      d.y += d.vy * dt;
+      if (d.age >= d.maxAge || d.y > state.height + 60) d.active = false;
+    }
+  }
+
   function updateCluster(dt) {
     const now = state.elapsed;
+    state.seqTime += dt;
+    const seqT = state.seqTime;
     const tremorMult = TREMOR_LEVELS[state.tremorIndex].mult;
-    const cursorFresh = state.mouseInside && now - state.lastMouseMoveTime < 2.8;
+    const cursorFresh = state.mouseInside && now - state.lastMouseMoveTime < 3.4;
+    let usingCursor = state.mode === 'cursor' ? state.mouseInside : state.mode === 'hybrid' ? cursorFresh : false;
 
-    let usingCursor = false;
-    if (state.mode === 'cursor') {
-      usingCursor = state.mouseInside;
-    } else if (state.mode === 'hybrid') {
-      usingCursor = cursorFresh;
+    const inCaughtStare = now < state.caughtStareUntil;
+
+    if (!state.climaxTriggered && seqT >= CLIMAX_LOCK_TIME) {
+      state.climaxTriggered = true; state.syncStareUntil = now + 2.6; state.nextSyncStareTime = now + 11.5 + fastRand() * 6.0;
+      for (let i = 0; i < eyes.length; i++) eyes[i].spasmEndTime = Math.max(eyes[i].spasmEndTime, state.syncStareUntil);
+      triggerSubliminalWhisper(WHISPERS_LOCK, Math.floor(state.rows * 0.5), 0.36);
     }
+    if (state.climaxTriggered && !usingCursor && !inCaughtStare && now >= state.nextSyncStareTime) {
+      state.syncStareUntil = now + 2.1 + fastRand() * 1.3; state.nextSyncStareTime = now + 9.0 + fastRand() * 6.5;
+      for (let i = 0; i < eyes.length; i++) eyes[i].spasmEndTime = Math.max(eyes[i].spasmEndTime, state.syncStareUntil);
+      triggerSubliminalWhisper(WHISPERS_LOCK);
+    }
+    const inSyncStare = inCaughtStare || (now < state.syncStareUntil && (!usingCursor || seqT < CLIMAX_LOCK_TIME + 2.7));
 
-    if (!usingCursor && now >= state.nextSyncStareTime) {
-      state.syncStareUntil = now + 1.35 + Math.random() * 1.1;
-      state.nextSyncStareTime = now + 6.5 + Math.random() * 6.0;
+    const baseCx = state.width * 0.5, baseCy = state.height * 0.5;
+    const mainHalfW = Math.min(state.width * 0.19, state.height * 0.255, 200);
+
+    // ---- Detect Ocular Poke (Hovering Cursor Directly Over Any Awakened Eye's Pupil/Cornea) ----
+    let pokedIdx = -1;
+    if (state.mouseInside) {
+      let bestDist = 1e9;
       for (let i = 0; i < eyes.length; i++) {
-        eyes[i].spasmEndTime = Math.max(eyes[i].spasmEndTime, state.syncStareUntil);
+        const e = eyes[i];
+        if (!e.isAwake || e.openFactor < 0.15) continue;
+        // Screen position of this eye's iris center
+        const ix = e.cx + e.irisLocalX * e.cosT + e.irisLocalY * e.sinT;
+        const iy = e.cy - e.irisLocalX * e.sinT + e.irisLocalY * e.cosT;
+        const d = Math.hypot(state.mouseX - ix, state.mouseY - iy);
+        const pokeRadius = Math.max(e.irisOuterR * 1.65, 24);
+        if (d < pokeRadius && d < bestDist) {
+          bestDist = d;
+          pokedIdx = i;
+        }
       }
     }
-    const inSyncStare = !usingCursor && now < state.syncStareUntil;
+    state.pokedEyeIndex = pokedIdx;
 
-    const baseCx = state.width * 0.5;
-    const baseCy = state.height * 0.5;
-    const mainHalfW = Math.min(state.width * 0.26, state.height * 0.34, 245);
+    // Escalate hive protective glare when an eye is being poked!
+    let targetProtect = 0;
+    if (pokedIdx >= 0) {
+      const pe = eyes[pokedIdx];
+      pe.pokeHold += dt;
+      if (pe.pokeHold > 0.25) targetProtect = clamp((pe.pokeHold - 0.25) / 0.65, 0, 1);
+      // Rapid blood-tear weeping from the poked eye!
+      if (pe.pokeHold > 0.2 && fastRand() < dt * 5.2) spawnDropFromEye(pe);
+      // Flash subliminal pain/warning whisper!
+      if (pe.pokeHold > 0.35 && !state.whisperActive && fastRand() < dt * 1.8) {
+        triggerSubliminalWhisper(WHISPERS_POKE, clamp(Math.floor(pe.cy / state.cellH), 4, state.rows - 4), 0.32);
+      }
+    }
+    state.hiveProtectLevel = lerp(state.hiveProtectLevel, targetProtect, 1 - Math.exp(-dt * 5.5));
+
+    // ---- Synchronized Cardiac 'lub-dub' Heartbeat ----
+    const targetBpm = state.hiveProtectLevel > 0.35 ? 128 : inSyncStare ? 116 : lerp(58, 108, clamp(eyes[0].panicLevel, 0, 1));
+    state.heartBpm = lerp(state.heartBpm, targetBpm, 1 - Math.exp(-dt * 3.0));
+    state.heartPhase = (state.heartPhase + dt * (state.heartBpm / 60)) % 1.0;
+    const hp = state.heartPhase;
+    state.heartPulse = clamp(Math.exp(-Math.pow((hp - 0.08) / 0.042, 2)) + Math.exp(-Math.pow((hp - 0.26) / 0.052, 2)) * 0.68, 0, 1);
+
+    // ---- Breathing Darkness & Dying Basement Light Flicker ----
+    state.darkBreath = clamp(0.5 + 0.5 * Math.sin(now * 0.48) * 0.7 + 0.15 * Math.sin(now * 1.13 + 0.8), 0, 1);
+    let lightMul = lerp(0.74, 1.04, 1 - state.darkBreath * 0.72);
+    if (inCaughtStare) lightMul *= 0.64; // Eerie dim hush when you catch them staring!
+
+    if (!state.flickerActive && now >= state.nextFlickerTime && seqT > 2.8) {
+      state.flickerActive = true; state.flickerElapsed = 0; state.flickerDur = 0.35 + fastRand() * 0.55; state.flickerSeed = fastRand() * 50;
+      if (fastRand() < 0.48) triggerSubliminalWhisper(WHISPERS_AMBIENT);
+    }
+    if (state.flickerActive) {
+      state.flickerElapsed += dt;
+      const ft = state.flickerElapsed / state.flickerDur;
+      if (ft >= 1) {
+        state.flickerActive = false; state.nextFlickerTime = now + (inSyncStare ? 3.0 + fastRand() * 3.0 : 5.5 + fastRand() * 7.5);
+      } else {
+        const fWave = Math.sin(ft * 34 + state.flickerSeed) * Math.cos(ft * 19 + state.flickerSeed * 0.7);
+        lightMul *= fWave < -0.18 ? 0.16 : fWave < 0.25 ? 0.52 : 0.96;
+      }
+    }
+    state.roomLight = lerp(state.roomLight, lightMul, 1 - Math.exp(-dt * 28));
+
+    // ---- Update Subliminal Whisper Window ----
+    if (state.whisperActive && now >= state.whisperEnd) {
+      state.whisperActive = false;
+      state.nextWhisperTime = now + 4.5 + fastRand() * 6.5;
+    } else if (!state.whisperActive && seqT > 5.0 && now >= state.nextWhisperTime) {
+      triggerSubliminalWhisper(WHISPERS_AMBIENT);
+    }
+
+    for (let r = 0; r < state.rows; r++) state.rowEyes[r].length = 0;
+
+    let openCount = 0, panicSum = 0;
+    const openEyesList = [];
 
     for (let i = 0; i < eyes.length; i++) {
-      const eye = eyes[i];
-      const sp = eye.spec;
+      const eye = eyes[i], sp = eye.spec;
+      eye.emergeAlpha = smootherstep(clamp((seqT - sp.wakeDelay) / sp.emergeDur, 0, 1));
+      const rawPeel = clamp((seqT - (sp.wakeDelay + sp.peelDelay)) / sp.peelDur, 0, 1);
+      let peelCurve = smootherstep(rawPeel);
+      if (rawPeel > 0.12 && rawPeel < 0.88) peelCurve = clamp(peelCurve + Math.sin(rawPeel * Math.PI * 3.0) * 0.032, 0, 1);
+      eye.peelAmount = peelCurve;
+
+      if (!eye.isAwake && rawPeel >= 0.98) { eye.isAwake = true; eye.spasmEndTime = now + 0.6; pickNextEyeTarget(eye); }
+      if (eye.peelAmount > 0.2) { openCount++; openEyesList.push(eye); }
+      if (eye.emergeAlpha < 0.005) { eye.openFactor = 0; continue; }
 
       updateEyeBlink(eye, dt);
 
-      const anchorX = baseCx + sp.ox * mainHalfW;
-      const anchorY = baseCy + sp.oy * mainHalfW;
-      eye.halfW = mainHalfW * sp.scaleW;
-      eye.openHalfH = eye.halfW * sp.aspectH;
+      // Update ocular poke distress (flinch wince + lingering redness/irritation)
+      const isPoked = i === pokedIdx;
+      if (!isPoked) eye.pokeHold = Math.max(0, eye.pokeHold - dt * 2.2);
+      const targetWince = isPoked ? clamp(0.45 + eye.pokeHold * 0.45, 0.45, 0.72) : 0;
+      eye.winceAmount = lerp(eye.winceAmount, targetWince, 1 - Math.exp(-dt * (isPoked ? 14 : 4.5)));
+      const targetIrr = isPoked ? 1.0 : Math.max(0, eye.irritation - dt * 0.28);
+      eye.irritation = isPoked ? lerp(eye.irritation, 1.0, 1 - Math.exp(-dt * 8)) : targetIrr;
 
-      let desiredPanic = sp.isMain ? 0.34 : 0.4;
+      const anchorX = baseCx + sp.ox * mainHalfW, anchorY = baseCy + sp.oy * mainHalfW;
+      eye.halfW = mainHalfW * sp.scaleW; eye.openHalfH = eye.halfW * sp.aspectH;
+      eye.invHalfW = 1 / eye.halfW; eye.invOpenHalfH = 1 / eye.openHalfH;
 
-      if (usingCursor) {
-        const dxScreen = state.mouseX - anchorX;
-        const dyScreen = state.mouseY - anchorY;
-        const lx = dxScreen * eye.cosT - dyScreen * eye.sinT;
-        const ly = dxScreen * eye.sinT + dyScreen * eye.cosT;
-        const trackRange = Math.max(eye.halfW * 2.1, state.width * 0.26);
+      let desiredPanic = sp.isMain ? 0.34 : 0.4, desiredStrain = 0;
+      if (rawPeel > 0 && rawPeel < 1) desiredPanic = 0.72;
 
+      if (isPoked) {
+        // Poked eye recoils slightly away from the cursor, trembles wildly, and shrinks pupil!
+        const dxS = anchorX - state.mouseX, dyS = anchorY - state.mouseY;
+        const invD = 1 / Math.max(Math.hypot(dxS, dyS), 12);
+        eye.targetX = clamp(dxS * invD * 0.38, -0.5, 0.5);
+        eye.targetY = clamp(dyS * invD * 0.38, -0.45, 0.45);
+        desiredPanic = 1.0;
+        eye.targetPupilScale = 0.52;
+      } else if (state.hiveProtectLevel > 0.15 && state.mouseInside) {
+        // PROTECTIVE HIVE: all surrounding eyes aggressively swivel onto the cursor hurting their sibling!
+        const dxScreen = state.mouseX - anchorX, dyScreen = state.mouseY - anchorY;
+        const lx = dxScreen * eye.cosT - dyScreen * eye.sinT, ly = dxScreen * eye.sinT + dyScreen * eye.cosT;
+        const trackRange = Math.max(eye.halfW * 1.9, state.width * 0.18);
         eye.targetX = clamp(lx / trackRange, -1, 1);
         eye.targetY = clamp(ly / (trackRange * 0.85), -1, 1);
-
-        const distPx = Math.hypot(dxScreen, dyScreen);
-        const proximity = clamp(1 - distPx / (mainHalfW * 1.45), 0, 1);
-        desiredPanic = 0.34 + proximity * 0.66;
-        eye.targetPupilScale = lerp(1.04, 0.68, proximity);
+        desiredPanic = 0.75 + state.hiveProtectLevel * 0.25;
+        desiredStrain = 0.14 * state.hiveProtectLevel;
+        eye.targetPupilScale = 0.56;
       } else if (inSyncStare) {
-        eye.targetX = 0;
-        eye.targetY = 0;
-        desiredPanic = 0.95;
-        eye.targetPupilScale = 0.72;
+        eye.targetX = 0; eye.targetY = 0; desiredPanic = 0.96; desiredStrain = 0.18; eye.targetPupilScale = 0.6;
+      } else if (usingCursor) {
+        const dxScreen = state.mouseX - anchorX, dyScreen = state.mouseY - anchorY;
+        const lx = dxScreen * eye.cosT - dyScreen * eye.sinT, ly = dxScreen * eye.sinT + dyScreen * eye.cosT;
+        const trackRange = Math.max(eye.halfW * 2.2, state.width * 0.22);
+        eye.targetX = clamp(lx / trackRange, -1, 1); eye.targetY = clamp(ly / (trackRange * 0.85), -1, 1);
+        const proximity = clamp(1 - Math.hypot(dxScreen, dyScreen) / (eye.halfW * 2.4 + 75), 0, 1);
+        desiredPanic = 0.34 + proximity * 0.66; desiredStrain = proximity * 0.22; eye.targetPupilScale = lerp(0.98, 0.56, proximity);
       } else {
-        if (now >= eye.nextSaccadeTime) {
-          pickNextEyeTarget(eye);
-        }
-        eye.targetX = eye.autoTargetX;
-        eye.targetY = eye.autoTargetY;
+        if (now >= eye.nextSaccadeTime) pickNextEyeTarget(eye);
+        eye.targetX = eye.autoTargetX; eye.targetY = eye.autoTargetY;
       }
 
-      if (now >= eye.nextSpasmTime) {
-        eye.spasmEndTime = Math.max(eye.spasmEndTime, now + 0.4 + Math.random() * 0.85);
-        eye.nextSpasmTime = now + 2.2 + Math.random() * 4.5;
+      if (eye.isAwake && now >= eye.nextSpasmTime) {
+        eye.spasmEndTime = Math.max(eye.spasmEndTime, now + 0.45 + fastRand() * 0.85);
+        eye.nextSpasmTime = now + 2.8 + fastRand() * 5.2;
       }
+      if (now < eye.spasmEndTime) { desiredPanic = Math.max(desiredPanic, 0.9); desiredStrain = Math.max(desiredStrain, 0.14); }
 
-      const inSpasm = now < eye.spasmEndTime;
-      if (inSpasm) {
-        desiredPanic = Math.max(desiredPanic, 0.9);
-      }
+      const sr = 1 - Math.exp(-dt * 7.5);
+      eye.panicLevel = lerp(eye.panicLevel, desiredPanic, sr);
+      eye.strainWide = lerp(eye.strainWide, desiredStrain, sr);
+      panicSum += eye.panicLevel;
 
-      eye.panicLevel = lerp(eye.panicLevel, desiredPanic, 1 - Math.exp(-dt * 8));
+      // Polycoria
+      if (sp.polycoria && eye.isAwake) {
+        if (inSyncStare || isPoked || state.hiveProtectLevel > 0.5 || eye.panicLevel > 0.78) eye.polySplitTarget = 0.94;
+        else if (now >= eye.nextPolyTime) {
+          eye.polyHoldUntil = now + 2.6 + fastRand() * 2.8;
+          eye.nextPolyTime = eye.polyHoldUntil + 4.5 + fastRand() * 6.5;
+        } else eye.polySplitTarget = now < eye.polyHoldUntil ? 0.86 : 0.0;
+        const splitTremor = eye.polySplit > 0.15 ? Math.sin(now * 26 + i * 2) * 0.06 * tremorMult : 0;
+        eye.polySplit = lerp(eye.polySplit, clamp(eye.polySplitTarget + splitTremor, 0, 1), 1 - Math.exp(-dt * 3.8));
+      } else eye.polySplit = 0;
 
-      const stiffness = (usingCursor ? 17.0 : 23.0) * (sp.isMain ? 1.0 : 1.2);
-      const damping = 0.67;
+      const omega = (isPoked || state.hiveProtectLevel > 0.3 ? 16.0 : usingCursor ? 11.5 : 13.5) * (sp.isMain ? 1.0 : 1.12);
+      const sx = smoothDamp(eye.gazeX, eye.targetX, eye.velX, omega, dt);
+      const sy = smoothDamp(eye.gazeY, eye.targetY, eye.velY, omega, dt);
+      eye.gazeX = clamp(sx[0], -1.05, 1.05); eye.velX = sx[1]; eye.gazeY = clamp(sy[0], -1.0, 1.0); eye.velY = sy[1];
 
-      const ax = (eye.targetX - eye.gazeX) * stiffness;
-      const ay = (eye.targetY - eye.gazeY) * stiffness;
-      eye.velX = (eye.velX + ax * dt * 10) * Math.pow(damping, dt * 60);
-      eye.velY = (eye.velY + ay * dt * 10) * Math.pow(damping, dt * 60);
+      const amp = (0.022 + eye.panicLevel * 0.058 + (isPoked ? 0.035 : 0)) * tremorMult * (sp.isMain ? 1.0 : 1.14);
+      const env = 0.72 + 0.28 * Math.sin(now * 5.3 + i * 1.9);
+      eye.tremorX = (Math.sin(now * sp.freqX + i) * 0.46 + Math.sin(now * (sp.freqX * 1.618) + 1.7) * 0.34 + Math.sin(now * (sp.freqX * 2.414) + 0.4) * 0.2) * amp * env;
+      eye.tremorY = (Math.cos(now * sp.freqY + 0.9 + i) * 0.46 + Math.sin(now * (sp.freqY * 1.732) + 2.3) * 0.34 + Math.cos(now * (sp.freqY * 2.236)) * 0.2) * amp * env * 0.92;
 
-      eye.gazeX = clamp(eye.gazeX + eye.velX * dt, -1.05, 1.05);
-      eye.gazeY = clamp(eye.gazeY + eye.velY * dt, -1.0, 1.0);
+      const lidAmp = (0.016 + eye.panicLevel * 0.046 + eye.winceAmount * 0.05) * tremorMult;
+      eye.lidTwitchUpper = (Math.sin(now * (24 + i * 3.1)) * 0.55 + Math.sin(now * (49 + i * 4.7)) * 0.45) * lidAmp;
+      eye.lidTwitchLower = (Math.cos(now * (21 + i * 2.7) + 1.4) * 0.55 + Math.sin(now * (43 + i * 3.9)) * 0.45) * lidAmp;
 
-      // High-frequency independent horror trembling
-      const amp = (0.026 + eye.panicLevel * 0.062) * tremorMult * (sp.isMain ? 1.0 : 1.18);
-      const jx =
-        Math.sin(now * sp.freqX + i) * 0.38 +
-        Math.sin(now * (sp.freqX * 1.68) + 1.3) * 0.32 +
-        (Math.random() - 0.5) * 0.95;
-      const jy =
-        Math.cos(now * sp.freqY + 0.7 + i) * 0.38 +
-        Math.sin(now * (sp.freqY * 1.63)) * 0.32 +
-        (Math.random() - 0.5) * 0.95;
+      const sockAmp = (0.35 + eye.panicLevel * 1.7 + (isPoked ? 1.4 : 0)) * tremorMult * (sp.isMain ? 1.0 : 0.8);
+      eye.shakeX = (Math.sin(now * 37.2 + i * 2.1) * 0.6 + Math.cos(now * 61.8 + i) * 0.4) * sockAmp;
+      eye.shakeY = (Math.cos(now * 41.5 + i * 1.7) * 0.6 + Math.sin(now * 57.3 + i) * 0.4) * sockAmp;
+      eye.cx = anchorX + eye.shakeX; eye.cy = anchorY + eye.shakeY;
 
-      eye.tremorX = jx * amp;
-      eye.tremorY = jy * amp * 0.92;
+      const pupilFlutter = (Math.sin(now * (19 + i * 2.3)) * 0.04 + Math.cos(now * (33 + i * 3.7)) * 0.025) * tremorMult - state.heartPulse * 0.065;
+      eye.pupilScale = lerp(eye.pupilScale, clamp(eye.targetPupilScale + pupilFlutter, 0.5, 1.2), 1 - Math.exp(-dt * 11));
 
-      const lidAmp = (0.018 + eye.panicLevel * 0.05) * tremorMult;
-      eye.lidTwitchUpper =
-        (Math.sin(now * (51 + i * 7)) * 0.4 + (Math.random() - 0.5) * 0.9) * lidAmp +
-        (Math.random() < 0.045 * tremorMult ? (Math.random() - 0.5) * 0.16 : 0);
-      eye.lidTwitchLower =
-        (Math.cos(now * (45 + i * 5) + 2.1) * 0.4 + (Math.random() - 0.5) * 0.85) * lidAmp;
-
-      const sockAmp = (0.45 + eye.panicLevel * 2.4) * tremorMult * (sp.isMain ? 1.0 : 0.85);
-      eye.shakeX = (Math.random() - 0.5) * 2 * sockAmp;
-      eye.shakeY = (Math.random() - 0.5) * 2 * sockAmp;
-
-      eye.cx = anchorX + eye.shakeX;
-      eye.cy = anchorY + eye.shakeY;
-
-      const pupilFlutter =
-        Math.sin(now * (32 + i * 6)) * 0.05 * tremorMult +
-        (Math.random() - 0.5) * 0.05 * eye.panicLevel;
-      eye.pupilScale = lerp(
-        eye.pupilScale,
-        clamp(eye.targetPupilScale + pupilFlutter, 0.62, 1.25),
-        1 - Math.exp(-dt * 12)
-      );
-
-      eye.effGazeX = clamp(eye.gazeX + eye.tremorX, -1.12, 1.12);
-      eye.effGazeY = clamp(eye.gazeY + eye.tremorY, -1.05, 1.05);
-      eye.openFactor = clamp(1 - eye.blinkAmount, 0, 1);
+      eye.effGazeX = clamp(eye.gazeX + eye.tremorX, -1.12, 1.12); eye.effGazeY = clamp(eye.gazeY + eye.tremorY, -1.05, 1.05);
+      // Combine awakening peel, blink, AND painful ocular poke wince!
+      const closeFactor = clamp(Math.max(eye.blinkAmount, eye.winceAmount), 0, 0.96);
+      eye.openFactor = clamp(eye.peelAmount * (1 - closeFactor), 0, 1);
       eye.gazeLidShiftY = eye.effGazeY * eye.openHalfH * 0.14;
 
-      eye.upperArchH = eye.openHalfH * (sp.upperMul - eye.effGazeY * 0.1 + eye.lidTwitchUpper);
-      eye.lowerArchH = eye.openHalfH * (sp.lowerMul + eye.effGazeY * 0.1 + eye.lidTwitchLower);
+      // Protective glaring eyes narrow slightly menacingly, panicked eyes strain wider
+      const glareSquint = !isPoked && state.hiveProtectLevel > 0.2 ? 1 - state.hiveProtectLevel * 0.14 : 1;
+      const strainMul = (1 + eye.strainWide) * glareSquint;
+      eye.upperArchH = eye.openHalfH * (sp.upperMul * strainMul - eye.effGazeY * 0.09 + eye.lidTwitchUpper);
+      eye.lowerArchH = eye.openHalfH * (sp.lowerMul * strainMul + eye.effGazeY * 0.09 + eye.lidTwitchLower);
 
-      eye.irisLocalX = eye.effGazeX * eye.halfW * 0.48;
-      eye.irisLocalY = eye.effGazeY * eye.openHalfH * 0.44;
+      eye.irisLocalX = eye.effGazeX * eye.halfW * 0.48; eye.irisLocalY = eye.effGazeY * eye.openHalfH * 0.44;
+      eye.eyeballR = eye.halfW * 0.98; eye.invEyeballR = 1 / eye.eyeballR;
+      eye.necroticOuterR = eye.openHalfH * sp.necroticRatio; eye.irisOuterR = eye.openHalfH * sp.irisRatio;
+      eye.pupilR = Math.max(state.cellW * 0.58, eye.irisOuterR * 0.43 * eye.pupilScale);
 
-      eye.eyeballR = eye.halfW * 0.98;
-      eye.necroticOuterR = eye.openHalfH * sp.necroticRatio;
-      eye.irisOuterR = eye.openHalfH * sp.irisRatio;
-      eye.pupilR = Math.max(state.cellW * 0.72, eye.irisOuterR * 0.45 * eye.pupilScale);
+      const gazeMag = clamp(Math.hypot(eye.effGazeX, eye.effGazeY), 0, 1), gazeAngle = Math.atan2(eye.effGazeY, eye.effGazeX);
+      eye.cosG = Math.cos(-gazeAngle); eye.sinG = Math.sin(-gazeAngle); eye.foreshorten = 1 + gazeMag * gazeMag * 0.25;
 
-      const gazeMag = clamp(Math.hypot(eye.effGazeX, eye.effGazeY), 0, 1);
-      const gazeAngle = Math.atan2(eye.effGazeY, eye.effGazeX);
-      eye.cosG = Math.cos(-gazeAngle);
-      eye.sinG = Math.sin(-gazeAngle);
-      eye.foreshorten = 1 + gazeMag * gazeMag * 0.25;
-
-      const boundR = Math.hypot(eye.halfW * 1.42, eye.openHalfH * 1.75);
-      eye.minX = eye.cx - boundR;
-      eye.maxX = eye.cx + boundR;
-      eye.minY = eye.cy - boundR;
-      eye.maxY = eye.cy + boundR;
+      const boundR = Math.hypot(eye.halfW * 1.48, eye.openHalfH * 1.9);
+      eye.minX = eye.cx - boundR; eye.maxX = eye.cx + boundR; eye.minY = eye.cy - boundR; eye.maxY = eye.cy + boundR;
+      const r0 = Math.max(0, Math.floor(eye.minY / state.cellH)), r1 = Math.min(state.rows - 1, Math.ceil(eye.maxY / state.cellH));
+      for (let r = r0; r <= r1; r++) state.rowEyes[r].push(eye);
     }
 
-    if (!state.glitchActive && now >= state.nextGlitchTime) {
+    updateDrops(dt, openEyesList, openCount > 0 ? panicSum / openCount : 0);
+
+    if (openCount > 0 && !state.glitchActive && now >= state.nextGlitchTime) {
       state.glitchActive = true;
-      const centerRow = Math.floor(state.rows * 0.5);
-      const spread = Math.max(8, Math.floor(state.rows * 0.34));
-      state.glitchRow = centerRow + Math.floor((Math.random() - 0.5) * 2 * spread);
-      state.glitchBand = 1 + Math.floor(Math.random() * 3);
-      state.glitchEndTime = now + 0.05 + Math.random() * 0.09;
+      state.glitchRow = Math.floor(state.rows * 0.5) + Math.floor((fastRand() - 0.5) * 2 * Math.max(10, Math.floor(state.rows * 0.42)));
+      state.glitchBand = 1 + Math.floor(fastRand() * 2); state.glitchEndTime = now + 0.045 + fastRand() * 0.08;
+      // 38% chance a micro-glitch briefly flashes a subliminal hidden whisper right on that glitch row!
+      if (!state.whisperActive && fastRand() < 0.38) {
+        triggerSubliminalWhisper(WHISPERS_AMBIENT, state.glitchRow);
+      }
     } else if (state.glitchActive && now >= state.glitchEndTime) {
-      state.glitchActive = false;
-      const cooldown = inSyncStare ? 0.5 + Math.random() * 0.9 : 1.6 + Math.random() * 3.0;
-      state.nextGlitchTime = now + cooldown;
+      state.glitchActive = false; state.nextGlitchTime = now + (inSyncStare ? 0.55 + fastRand() * 0.85 : 1.9 + fastRand() * 3.0);
     }
 
-    if (now - state.lastTelemetryUpdate > 0.065) {
+    if (now - state.lastTelemetryUpdate > 0.08) {
       state.lastTelemetryUpdate = now;
-      const main = eyes[0];
-      const gx = clamp(main.effGazeX, -1, 1);
-      const gy = clamp(main.effGazeY, -1, 1);
-      coordLabelEl.textContent = `${gx.toFixed(2)}, ${gy.toFixed(2)}`;
-
-      let label = 'WATCHING';
-      if (inSyncStare) {
-        label = 'LOCKED';
-      } else if (main.blinkAmount > 0.35) {
-        label = 'TWITCH';
-      } else if (main.panicLevel > 0.72) {
-        label = 'FRANTIC';
-      } else if (usingCursor) {
-        label = 'TRACKING';
-      } else if (Math.hypot(gx, gy) < 0.14) {
-        label = 'STARING';
-      }
+      countLabelEl.textContent = `${String(openCount).padStart(2, '0')}/${TOTAL_EYES}`;
+      let label = 'DORMANT';
+      if (pokedIdx >= 0) label = eyes[pokedIdx].pokeHold > 0.5 ? "DON'T TOUCH" : 'IT HURTS';
+      else if (now < state.returnBannerUntil) label = 'YOU CAME BACK';
+      else if (openCount > 0 && openCount < TOTAL_EYES) label = 'AWAKENING';
+      else if (openCount === TOTAL_EYES) label = inSyncStare ? 'ALL LOCKED' : usingCursor ? 'FIXATED' : 'WATCHING';
       stateLabelEl.textContent = label;
     }
   }
 
-  // ---- Multi-Stop Color Evaluation for Each Eye ----
-  // Returns direct shaded RGB + opacity & bit metadata so every anatomical zone
-  // gets rich multi-stop gradients (subsurface shadow, iris ember core, tiered arterial veins).
   const evalOut = {
-    hit: false,
-    insideEye: false,
-    isRim: false,
-    r: 0,
-    g: 0,
-    b: 0,
-    alpha: 0,
-    lum: 0,
-    flipMul: 0.8,
-    forceBit: -1,
-    panic: 0,
+    hit: false, insideEye: false, isRim: false, isIrisGlow: false,
+    r: 0, g: 0, b: 0, alpha: 0, lum: 0, flipMul: 0.8, forceBit: -1, panic: 0,
   };
 
-  function evaluateEye(eye, px, py, c, r, pal) {
-    evalOut.hit = false;
-    evalOut.insideEye = false;
-    evalOut.isRim = false;
+  function evaluateEye(eye, px, py, c, r, pal, heartPulse) {
+    evalOut.hit = false; evalOut.insideEye = false; evalOut.isRim = false; evalOut.isIrisGlow = false;
+    const sp = eye.spec, rawDx = px - eye.cx, rawDy = py - eye.cy;
+    const lx = rawDx * eye.cosT - rawDy * eye.sinT, ly = rawDx * eye.sinT + rawDy * eye.cosT;
+    const nx = lx * eye.invHalfW, absNx = nx < 0 ? -nx : nx;
+    if (absNx > 1.5 || (ly < 0 ? -ly : ly) > eye.openHalfH * 2.0) return evalOut;
 
-    const sp = eye.spec;
-    const rawDx = px - eye.cx;
-    const rawDy = py - eye.cy;
-    const lx = rawDx * eye.cosT - rawDy * eye.sinT;
-    const ly = rawDx * eye.sinT + rawDy * eye.cosT;
+    let insideEye = false, upperLidY = 0, lowerLidY = 0, lidDist = 9999, isUpperSide = ly < 0, arch = 0;
 
-    const nx = lx / eye.halfW;
-    const absNx = Math.abs(nx);
-
-    if (absNx > 1.48 || Math.abs(ly) > eye.openHalfH * 1.9) {
-      return evalOut;
-    }
-
-    let insideEye = false;
-    let upperLidY = 0;
-    let lowerLidY = 0;
-    let lidDist = 9999;
-    let isUpperSide = ly < 0;
-
-    if (absNx <= 1.1) {
-      const clampedNx = clamp(absNx, 0, 1);
-      const arch = Math.pow(Math.cos(clampedNx * Math.PI * 0.5), sp.archExp);
-      const organicWave =
-        Math.sin(nx * sp.waveFreq + sp.wavePhase) * sp.waveAmp +
-        Math.cos(nx * (sp.waveFreq * 1.75) - sp.wavePhase) * (sp.waveAmp * 0.45);
+    if (absNx <= 1.12) {
+      const clampedNx = absNx > 1 ? 1 : absNx;
+      arch = Math.pow(Math.cos(clampedNx * 1.5707963), sp.archExp);
+      const organicWave = Math.sin(nx * sp.waveFreq + sp.wavePhase) * sp.waveAmp + Math.cos(nx * (sp.waveFreq * 1.75) - sp.wavePhase) * (sp.waveAmp * 0.45);
       const asym = 1 + nx * sp.asym * (1 - clampedNx);
-
-      const closedY = eye.openHalfH * 0.1 * arch + eye.gazeLidShiftY * 0.3;
+      const closedY = eye.openHalfH * 0.08 * arch + eye.gazeLidShiftY * 0.25;
       const openUpper = -eye.upperArchH * arch * (asym + organicWave) + eye.gazeLidShiftY * arch;
-      const openLower =
-        eye.lowerArchH * arch * (2 - asym - organicWave * 0.85) + eye.gazeLidShiftY * arch * 0.5;
-
-      upperLidY = lerp(closedY, openUpper, eye.openFactor);
-      lowerLidY = lerp(closedY, openLower, eye.openFactor);
-
-      insideEye = absNx <= 1.0 && ly >= upperLidY && ly <= lowerLidY && eye.openFactor > 0.03;
-
-      const distTop = Math.abs(ly - upperLidY);
-      const distBot = Math.abs(ly - lowerLidY);
+      const openLower = eye.lowerArchH * arch * (2 - asym - organicWave * 0.85) + eye.gazeLidShiftY * arch * 0.5;
+      upperLidY = closedY + (openUpper - closedY) * eye.openFactor;
+      lowerLidY = closedY + (openLower - closedY) * eye.openFactor;
+      insideEye = absNx <= 1.0 && ly >= upperLidY && ly <= lowerLidY && eye.openFactor > 0.035;
+      const distTop = ly > upperLidY ? ly - upperLidY : upperLidY - ly;
+      const distBot = ly > lowerLidY ? ly - lowerLidY : lowerLidY - ly;
       isUpperSide = distTop <= distBot;
-      lidDist = Math.min(distTop, distBot);
+      lidDist = distTop < distBot ? distTop : distBot;
     }
 
-    const cellH = state.cellH;
-    const scleraLut = pal.scleraLut;
-    const irisLut = pal.irisLut;
-    const veinLut = pal.veinLut;
-    const socketLut = pal.socketLut;
-
-    let cr = 0;
-    let cg = 0;
-    let cb = 0;
-    let lum = 0;
-    let flipMul = 0.8 + eye.panicLevel * 0.7;
-    let forceBit = -1;
+    const cellH = state.cellH, scleraLut = pal.scleraLut, irisLut = pal.irisLut, veinLut = pal.veinLut, socketLut = pal.socketLut, emerge = eye.emergeAlpha;
+    let cr = 0, cg = 0, cb = 0, lum = 0, flipMul = 0.8 + eye.panicLevel * 0.7, forceBit = -1;
+    // Ocular irritation dramatically intensifies bloodshot redness on the poked eye!
+    const veinHeartBoost = pal.veinStrength * (1.0 + heartPulse * 0.36 + eye.irritation * 0.75);
 
     if (insideEye) {
-      const dx = lx - eye.irisLocalX;
-      const dy = ly - eye.irisLocalY;
-      const rx = dx * eye.cosG - dy * eye.sinG;
-      const ry = dx * eye.sinG + dy * eye.cosG;
-      const distIris = Math.hypot(rx * eye.foreshorten, ry);
-      const angle = Math.atan2(dy, dx);
+      const dx = lx - eye.irisLocalX, dy = ly - eye.irisLocalY;
+      const rx = dx * eye.cosG - dy * eye.sinG, ry = dx * eye.sinG + dy * eye.cosG;
+      const fx = rx * eye.foreshorten, distIris = Math.sqrt(fx * fx + ry * ry), angle = Math.atan2(dy, dx);
 
-      // Rich directional 3D eyeball dome lighting (top-left key light + cool deep socket wrap)
-      const lightShiftX = (lx + eye.halfW * 0.16) / (eye.halfW * 1.08);
-      const lightShiftY = (ly + eye.openHalfH * 0.22) / (eye.openHalfH * 1.22);
-      const sphereNorm = Math.hypot(lightShiftX, lightShiftY);
-      const sphereShade = clamp(1.0 - Math.pow(sphereNorm, 1.95) * 0.68, 0.18, 1.0);
+      const ldx = (lx + eye.halfW * 0.16) * (eye.invHalfW * 0.926), ldy = (ly + eye.openHalfH * 0.22) * (eye.invOpenHalfH * 0.82);
+      const sphereShade = clamp(1.0 - (ldx * ldx + ldy * ldy) * 0.66, 0.18, 1.0);
 
-      // Smooth curved ambient occlusion shadows under both heavy eyelids
-      const distFromTop = ly - upperLidY;
-      const distFromBot = lowerLidY - ly;
-      const aoScale = sp.isMain ? 1.0 : 0.68;
-      const topShadow = smoothstep(0, cellH * 2.8 * aoScale, distFromTop);
-      const botShadow = smoothstep(0, cellH * 2.1 * aoScale, distFromBot);
-      const lidAO = (0.3 + 0.7 * topShadow) * (0.48 + 0.52 * botShadow);
+      const distFromTop = ly - upperLidY, distFromBot = lowerLidY - ly, aoScale = sp.isMain ? 1.0 : 0.66;
+      const topShadow = smoothstep(0, cellH * 2.8 * aoScale, distFromTop), botShadow = smoothstep(0, cellH * 2.1 * aoScale, distFromBot);
+      const lidAO = (0.26 + 0.74 * topShadow) * (0.46 + 0.54 * botShadow);
 
-      // Ragged organic boundary for dark smoky necrotic halo
-      const raggedNoise =
-        Math.sin(angle * 7 + sp.wavePhase) * 0.14 +
-        Math.sin(angle * 15 - 1.1) * 0.09 +
-        Math.cos(angle * 23 + state.elapsed * 1.9) * 0.05;
+      const raggedNoise = Math.sin(angle * 7 + sp.wavePhase) * 0.14 + Math.sin(angle * 15 - 1.1) * 0.1 + Math.cos(angle * 27 + state.elapsed * 2.0) * 0.06;
       const localNecroticR = eye.necroticOuterR * (1 + raggedNoise);
 
-      // Per-eye rotated UV for unique blood-vessel branching
-      const rawU = (rx * eye.foreshorten) / eye.eyeballR;
-      const rawV = ry / eye.eyeballR;
-      const veinU = rawU * eye.cosV - rawV * eye.sinV;
-      const veinV = rawU * eye.sinV + rawV * eye.cosV;
-      const veinVal = sampleVein(veinU, veinV);
+      const rawU = fx * eye.invEyeballR, rawV = ry * eye.invEyeballR;
+      const veinU = rawU * eye.cosV - rawV * eye.sinV, veinV = rawU * eye.sinV + rawV * eye.cosV;
+      const vMapIdx = sampleVeinIdx(veinU, veinV);
+      const veinVal = vMapIdx >= 0 ? veinMap[vMapIdx] : 0, veinCap = vMapIdx >= 0 ? veinDepthMap[vMapIdx] : 0.5;
+      const inCaruncle = nx * sp.caruncleSide > 0.76 && (ly < 0 ? -ly : ly) < eye.openHalfH * 0.36;
 
-      if (distIris < eye.pupilR) {
-        // ---- PINPOINT ABYSS PUPIL (with subtle deep crimson-violet inner lip) ----
-        const pNorm = distIris / Math.max(eye.pupilR, 1);
-        const lip = smoothstep(0.68, 1.0, pNorm);
-        cr = Math.round(lerp(8, 56, lip));
-        cg = Math.round(lerp(6, 8, lip));
-        cb = Math.round(lerp(10, 14, lip));
-        lum = 0.06 + lip * 0.14;
-        flipMul = 1.5;
-        forceBit = 0;
+      let inPupil = false, pupilNorm = 1;
+      const polySplit = eye.polySplit;
+      if (polySplit > 0.06) {
+        const sep = eye.irisOuterR * 0.34 * polySplit, pxOff = eye.cosP * sep, pyOff = eye.sinP * sep;
+        const rSub = eye.pupilR * lerp(1.0, 0.66, polySplit);
+        const d1 = Math.sqrt((fx - pxOff) * (fx - pxOff) + (ry - pyOff) * (ry - pyOff));
+        const d2 = Math.sqrt((fx + pxOff) * (fx + pxOff) + (ry + pyOff) * (ry + pyOff));
+        const dMin = d1 < d2 ? d1 : d2;
+        if (dMin < rSub) { inPupil = true; pupilNorm = dMin / rSub; }
+      } else if (distIris < eye.pupilR) { inPupil = true; pupilNorm = distIris / eye.pupilR; }
+
+      if (inCaruncle && pal.veinStrength > 0) {
+        const cStr = smoothstep(0.76, 0.96, nx * sp.caruncleSide);
+        const wetGlint = cStr > 0.45 && cStr < 0.72 && distFromTop < cellH * 2.6 ? 0.25 : 0;
+        const vIdx = ((clamp(0.32 + cStr * 0.48 * sphereShade + wetGlint + heartPulse * 0.12, 0, 1) * 255) | 0) * 3;
+        cr = veinLut[vIdx]; cg = veinLut[vIdx + 1]; cb = veinLut[vIdx + 2]; lum = 0.38 + cStr * 0.36 + wetGlint; flipMul = 2.0;
+      } else if (inPupil) {
+        const lip = smoothstep(0.64, 1.0, pupilNorm);
+        cr = (5 + 56 * lip) | 0; cg = (4 + 3 * lip) | 0; cb = (7 + 6 * lip) | 0; lum = 0.045 + lip * 0.16; flipMul = 1.6; forceBit = 0;
       } else if (distIris < eye.irisOuterR) {
-        // ---- MULTI-STOP GLOWING EMBER-CRIMSON IRIS RING ----
-        flipMul = 4.2 + eye.panicLevel * 3.0;
-        const iNorm = (distIris - eye.pupilR) / Math.max(eye.irisOuterR - eye.pupilR, 1);
-        // Smooth bell curve peaking in the middle of the iris ring + fine radial muscle fibers
-        const ringPeak = Math.exp(-Math.pow((iNorm - 0.45) / 0.31, 2));
-        const fibers =
-          0.66 +
-          0.22 * Math.sin(angle * 20 + iNorm * 5) +
-          0.12 * Math.cos(angle * 37 - state.elapsed * 0.8);
-        const irisT = clamp((0.12 + ringPeak * 0.86 * fibers) * (0.65 + 0.35 * lidAO), 0, 1);
-        const lutIdx = Math.round(irisT * 255) * 3;
-        cr = irisLut[lutIdx];
-        cg = irisLut[lutIdx + 1];
-        cb = irisLut[lutIdx + 2];
-        lum = 0.24 + irisT * 0.72;
+        flipMul = 4.4 + eye.panicLevel * 3.0;
+        const iNorm = clamp((distIris - eye.pupilR * (1 - polySplit * 0.35)) / Math.max(eye.irisOuterR - eye.pupilR * 0.65, 1), 0, 1);
+        const dRing = (iNorm - 0.42) * 3.2, ringPeak = Math.exp(-dRing * dRing);
+        const septumGlow = polySplit > 0.35 && distIris < eye.pupilR * 0.9 ? 0.58 * polySplit : 0;
+        const crypts = 0.56 + 0.22 * Math.sin(angle * 18 + Math.sin(iNorm * 7) * 1.1) + 0.14 * Math.cos(angle * 39 - state.elapsed * 0.85) + 0.08 * Math.sin(angle * 61 + iNorm * 9);
+        const irisT = clamp((0.14 + Math.max(ringPeak * 0.86 * crypts, septumGlow) + heartPulse * 0.14 + state.hiveProtectLevel * 0.14) * (0.64 + 0.36 * lidAO), 0, 1);
+        const lutIdx = ((irisT * 255) | 0) * 3;
+        cr = irisLut[lutIdx]; cg = irisLut[lutIdx + 1]; cb = irisLut[lutIdx + 2]; lum = 0.28 + irisT * 0.72;
+        evalOut.isIrisGlow = true;
       } else if (distIris < localNecroticR) {
-        // ---- RAGGED SMOKY NECROTIC HALO (multi-stop charcoal -> bruised ash -> sclera) ----
-        flipMul = 2.6;
-        const nNorm = (distIris - eye.irisOuterR) / Math.max(localNecroticR - eye.irisOuterR, 1);
-        const smudge = 1 - smoothstep(0.06, 1.0, nNorm);
-        const scleraT = clamp(0.76 * sphereShade * lidAO, 0.08, 0.9);
-        const sIdx = Math.round(scleraT * 255) * 3;
-
-        // Smudge has subtle bruised dark-plum/charcoal gradient rather than flat gray
-        const darkR = Math.round(lerp(28, 8, smudge));
-        const darkG = Math.round(lerp(18, 6, smudge));
-        const darkB = Math.round(lerp(22, 9, smudge));
-
-        const blend = smudge * 0.92;
-        cr = Math.round(lerp(scleraLut[sIdx], darkR, blend));
-        cg = Math.round(lerp(scleraLut[sIdx + 1], darkG, blend));
-        cb = Math.round(lerp(scleraLut[sIdx + 2], darkB, blend));
-        lum = lerp(scleraT, 0.08, blend);
-
-        // Veins bleed subtly into the outer smoky edge
-        if (veinVal > 0.14 && pal.veinStrength > 0) {
-          const vMix = clamp(smoothstep(0.14, 0.72, veinVal) * (1 - smudge * 0.65) * pal.veinStrength, 0, 0.92);
-          const vIdx = Math.round(clamp(0.28 + veinVal * 0.58, 0, 1) * 255) * 3;
-          cr = Math.round(lerp(cr, veinLut[vIdx], vMix));
-          cg = Math.round(lerp(cg, veinLut[vIdx + 1], vMix));
-          cb = Math.round(lerp(cb, veinLut[vIdx + 2], vMix));
-          lum = Math.max(lum, 0.26 * vMix);
+        flipMul = 2.5;
+        const smudge = 1 - smoothstep(0.05, 1.0, (distIris - eye.irisOuterR) / Math.max(localNecroticR - eye.irisOuterR, 1));
+        const scleraT = clamp(0.8 * sphereShade * lidAO, 0.08, 0.92), sIdx = ((scleraT * 255) | 0) * 3, blend = smudge * 0.94;
+        cr = lerp(scleraLut[sIdx], lerp(28, 6, smudge), blend) | 0; cg = lerp(scleraLut[sIdx + 1], lerp(16, 4, smudge), blend) | 0; cb = lerp(scleraLut[sIdx + 2], lerp(21, 7, smudge), blend) | 0;
+        lum = lerp(scleraT, 0.07, blend);
+        if (veinVal > 0.11 && veinHeartBoost > 0) {
+          const vMix = clamp(smoothstep(0.11, 0.66, veinVal) * (1 - smudge * 0.62) * veinHeartBoost, 0, 0.96);
+          const vIdx = ((clamp(0.18 + veinCap * 0.55 + sphereShade * 0.2 + heartPulse * 0.14, 0, 1) * 255) | 0) * 3;
+          cr = lerp(cr, veinLut[vIdx], vMix) | 0; cg = lerp(cg, veinLut[vIdx + 1], vMix) | 0; cb = lerp(cb, veinLut[vIdx + 2], vMix) | 0;
+          if (0.28 * vMix > lum) lum = 0.28 * vMix;
         }
-        if (smudge > 0.58) forceBit = 0;
+        if (smudge > 0.56) forceBit = 0;
       } else {
-        // ---- MULTI-STOP PALE SCLERA + DEPTH-GRADED ARTERIAL VEINS ----
         flipMul = 1.0 + eye.panicLevel * 1.2;
-        const mottle = 0.94 + 0.06 * Math.sin(veinU * 18) * Math.cos(veinV * 18);
-        const scleraT = clamp(0.8 * sphereShade * lidAO * mottle, 0.08, 0.92);
-        const sIdx = Math.round(scleraT * 255) * 3;
-        cr = scleraLut[sIdx];
-        cg = scleraLut[sIdx + 1];
-        cb = scleraLut[sIdx + 2];
-        lum = scleraT;
+        const scleraT = clamp(0.84 * sphereShade * lidAO * (0.93 + 0.07 * Math.sin(veinU * 22) * Math.cos(veinV * 22)), 0.08, 0.94);
+        const sIdx = ((scleraT * 255) | 0) * 3;
+        cr = scleraLut[sIdx]; cg = scleraLut[sIdx + 1]; cb = scleraLut[sIdx + 2]; lum = scleraT;
 
-        // Subtle subsurface crimson flush near tear-duct corners & deep eyelid crease
-        const cornerFlush = smoothstep(0.64, 1.0, absNx);
-        const lidCreaseFlush = (1 - topShadow) * 0.32 + (1 - botShadow) * 0.26;
-        const flushAmt = clamp((cornerFlush * 0.56 + lidCreaseFlush * 0.42) * pal.veinStrength, 0, 0.72);
+        // Ocular irritation adds raw inflamed crimson flush across the entire poked sclera!
+        const flushAmt = clamp((smoothstep(0.6, 1.0, absNx) * 0.6 + ((1 - topShadow) * 0.36 + (1 - botShadow) * 0.36) * 0.45 + eye.irritation * 0.42) * veinHeartBoost, 0, 0.88);
         if (flushAmt > 0.02) {
-          const fIdx = Math.round(clamp(0.2 + scleraT * 0.45, 0, 1) * 255) * 3;
-          cr = Math.round(lerp(cr, veinLut[fIdx], flushAmt));
-          cg = Math.round(lerp(cg, veinLut[fIdx + 1], flushAmt));
-          cb = Math.round(lerp(cb, veinLut[fIdx + 2], flushAmt));
+          const fIdx = ((clamp(0.18 + scleraT * 0.46 + heartPulse * 0.12 + eye.irritation * 0.16, 0, 1) * 255) | 0) * 3;
+          cr = lerp(cr, veinLut[fIdx], flushAmt) | 0; cg = lerp(cg, veinLut[fIdx + 1], flushAmt) | 0; cb = lerp(cb, veinLut[fIdx + 2], flushAmt) | 0;
         }
-
-        // Branching bloodshot veins: thick dark maroon at roots, vivid crimson mid, delicate rose tips
-        if (veinVal > 0.11 && pal.veinStrength > 0) {
-          const vMask = clamp(smoothstep(0.11, 0.68, veinVal) * pal.veinStrength, 0, 0.96);
-          // Thicker/darker veins near edges, brighter delicate capillaries closer to lit sclera center
-          const veinTone = clamp(0.18 + sphereShade * lidAO * 0.58 + (1 - veinVal) * 0.24, 0, 1);
-          const vIdx = Math.round(veinTone * 255) * 3;
-          cr = Math.round(lerp(cr, veinLut[vIdx], vMask));
-          cg = Math.round(lerp(cg, veinLut[vIdx + 1], vMask));
-          cb = Math.round(lerp(cb, veinLut[vIdx + 2], vMask));
-          lum = lerp(lum, 0.46 + veinTone * 0.34, vMask * 0.65);
-          flipMul = 2.4;
+        if (veinVal > 0.08 && veinHeartBoost > 0) {
+          const vMask = clamp(smoothstep(0.08, 0.56, veinVal) * veinHeartBoost, 0, 0.98);
+          const veinTone = clamp(0.12 + veinCap * 0.44 + sphereShade * lidAO * 0.36 + heartPulse * 0.18, 0, 1);
+          const vIdx = ((veinTone * 255) | 0) * 3;
+          cr = lerp(cr, veinLut[vIdx], vMask) | 0; cg = lerp(cg, veinLut[vIdx + 1], vMask) | 0; cb = lerp(cb, veinLut[vIdx + 2], vMask) | 0;
+          lum = lerp(lum, 0.45 + veinTone * 0.38, vMask * 0.68); flipMul = 2.4;
         }
       }
 
-      // ---- WET GLOSSY SPECULAR STREAK ALONG UPPER-LEFT EYEBALL ----
-      const glintNx = clamp((lx + eye.halfW * 0.18) / (eye.halfW * 0.44), -1.5, 1.5);
-      const glintMaxH = cellH * (sp.isMain ? 2.4 : 1.75);
-      if (Math.abs(glintNx) < 1.0 && distFromTop > cellH * 0.25 && distFromTop < glintMaxH) {
-        const glintCore =
-          (1 - glintNx * glintNx) *
-          (1 - Math.abs(distFromTop - glintMaxH * 0.52) / (glintMaxH * 0.52));
+      const glintNx = (lx + eye.halfW * 0.18) * (eye.invHalfW * 2.27), glintMaxH = cellH * (sp.isMain ? 2.5 : 1.75);
+      if (glintNx > -1.0 && glintNx < 1.0 && distFromTop > cellH * 0.22 && distFromTop < glintMaxH) {
+        const halfH = glintMaxH * 0.5, dH = distFromTop - halfH;
+        const glintCore = (1 - glintNx * glintNx) * (1 - (dH < 0 ? -dH : dH) / halfH);
         if (glintCore > 0.14) {
-          const gStr = smoothstep(0.14, 0.85, glintCore);
-          // Crisp pure-white glossy reflection with subtle soft ivory-rose fringe
-          cr = Math.round(lerp(cr, 255, gStr));
-          cg = Math.round(lerp(cg, 248, gStr * 0.96));
-          cb = Math.round(lerp(cb, 245, gStr * 0.92));
-          lum = Math.max(lum, 0.82 + gStr * 0.18);
-          if (gStr > 0.45) forceBit = 1;
+          const gStr = smoothstep(0.14, 0.84, glintCore);
+          cr = lerp(cr, 255, gStr) | 0; cg = lerp(cg, 248, gStr * 0.96) | 0; cb = lerp(cb, 245, gStr * 0.92) | 0;
+          if (0.85 + gStr * 0.15 > lum) lum = 0.85 + gStr * 0.15; if (gStr > 0.45) forceBit = 1;
         }
       }
 
-      evalOut.hit = true;
-      evalOut.insideEye = true;
-    } else {
-      // ---- THICK STRAINED EYELID RIM (Multi-Stop Wet Rim Gradient) ----
-      const rimThick = cellH * (sp.isMain ? 1.6 : 1.25);
-      if (absNx <= 1.06 && lidDist < rimThick) {
-        const rimT = 1 - lidDist / rimThick;
-        const rimHighlight = Math.exp(-Math.pow((rimT - 0.56) / 0.27, 2));
-        const upperSheen = isUpperSide
-          ? smoothstep(0.18, 0.96, 1 - Math.abs(nx + 0.06) * 1.38) * 0.38
-          : 0;
-        const tone = clamp((0.18 + rimHighlight * 0.52 + upperSheen) * (0.4 + 0.6 * rimT), 0, 1);
-        const sIdx = Math.round(tone * 255) * 3;
+      const g2x = dx + eye.irisOuterR * 0.42, g2y = dy + eye.irisOuterR * 0.38;
+      const g2R = Math.max(state.cellW * 0.72, eye.irisOuterR * 0.22), g2Dist2 = g2x * g2x + g2y * g2y;
+      if (g2Dist2 < g2R * g2R) {
+        const g2Str = 1 - Math.sqrt(g2Dist2) / g2R;
+        cr = lerp(cr, 255, g2Str) | 0; cg = lerp(cg, 252, g2Str) | 0; cb = lerp(cb, 250, g2Str) | 0;
+        if (0.9 > lum) lum = 0.92; forceBit = 1;
+      }
 
-        // Blend monochrome lid edge with palette's socket/flesh rim gradient
-        const mono = Math.round(lerp(24, 214, tone));
-        const fleshMix = clamp(pal.fleshStrength + smoothstep(0.62, 1.04, absNx) * 0.35, 0, 1);
-        cr = Math.round(lerp(mono, socketLut[sIdx], fleshMix));
-        cg = Math.round(lerp(mono, socketLut[sIdx + 1], fleshMix));
-        cb = Math.round(lerp(mono + 4, socketLut[sIdx + 2], fleshMix));
-        lum = tone * 0.88;
-        flipMul = 1.6 + eye.panicLevel;
-        evalOut.hit = true;
-        evalOut.isRim = true;
+      if (distFromBot < cellH * (0.95 + eye.irritation * 0.55) && absNx < 0.8) {
+        const tearStr = (1 - distFromBot / (cellH * (0.95 + eye.irritation * 0.55))) * (1 - absNx * 0.82) * (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(nx * 11.0 + state.elapsed * 0.6)));
+        if (tearStr > 0.2) {
+          cr = lerp(cr, 242, tearStr * 0.76) | 0; cg = lerp(cg, 204, tearStr * 0.66) | 0; cb = lerp(cb, 208, tearStr * 0.66) | 0;
+          if (0.78 > lum) lum = 0.78; if (tearStr > 0.5) forceBit = 1;
+        }
+      }
+
+      evalOut.hit = true; evalOut.insideEye = true;
+    } else {
+      const waterlineThick = cellH * (sp.isMain ? 0.68 : 0.52), rimThick = cellH * (sp.isMain ? 1.85 : 1.35);
+      if (absNx <= 1.04 && lidDist < waterlineThick && eye.openFactor > 0.12 && pal.veinStrength > 0) {
+        const wT = 1 - lidDist / waterlineThick, wetSpec = Math.sin(nx * 14.0 + sp.wavePhase) > 0.62 ? 0.3 : 0;
+        const vIdx = ((clamp(0.42 + wT * 0.4 + wetSpec + heartPulse * 0.1 + eye.irritation * 0.18, 0, 1) * 255) | 0) * 3;
+        cr = veinLut[vIdx]; cg = veinLut[vIdx + 1]; cb = veinLut[vIdx + 2]; lum = 0.54 + wT * 0.34 + wetSpec * 0.2;
+        flipMul = 2.0 + eye.panicLevel; if (wetSpec > 0) forceBit = 1;
+        evalOut.hit = true; evalOut.isRim = true;
+      } else if (absNx <= 1.08 && lidDist < rimThick) {
+        const rimT = 1 - (lidDist - waterlineThick * 0.5) / rimThick, dRim = (rimT - 0.52) * 3.4;
+        const rimHighlight = Math.exp(-dRim * dRim);
+        const upperSheen = isUpperSide ? smoothstep(0.16, 0.96, 1 - Math.abs(nx + 0.06) * 1.35) * 0.42 : 0;
+        const tone = clamp((0.16 + rimHighlight * 0.54 + upperSheen) * (0.38 + 0.62 * clamp(rimT, 0, 1)) * (eye.openFactor < 0.15 ? 0.72 : 1.0), 0, 1);
+        const sIdx = ((tone * 255) | 0) * 3, mono = (22 + 196 * tone) | 0;
+        const fleshMix = clamp(pal.fleshStrength + smoothstep(0.58, 1.04, absNx) * 0.4 + heartPulse * 0.12 + eye.irritation * 0.3, 0, 1);
+        cr = lerp(mono, socketLut[sIdx], fleshMix) | 0; cg = lerp(mono, socketLut[sIdx + 1], fleshMix) | 0; cb = lerp(mono + 4, socketLut[sIdx + 2], fleshMix) | 0;
+        lum = tone * 0.9; flipMul = 1.6 + eye.panicLevel;
+        evalOut.hit = true; evalOut.isRim = true;
       } else {
-        // ---- SUNKEN ORGANIC SOCKET WRINKLES ----
-        const sockNorm = Math.hypot(lx / (eye.halfW * 1.4), ly / (eye.openHalfH * 1.75));
-        if (sockNorm < 1.08) {
-          const falloff = Math.pow(clamp(1 - sockNorm / 1.08, 0, 1), 1.6);
-          const ridgeWave = Math.sin(sockNorm * 13.5 + Math.sin(nx * 4.5 + sp.wavePhase) * 1.1);
-          const ridge = smoothstep(-0.12, 0.85, ridgeWave);
-          const pattern = hash2D(c, r);
-          if (ridge * falloff > 0.14 && pattern > 0.26) {
-            const tone = clamp(falloff * (0.14 + ridge * 0.38), 0, 0.65);
-            const sIdx = Math.round(tone * 255) * 3;
-            const mono = Math.round(lerp(18, 128, tone));
-            cr = Math.round(lerp(mono, socketLut[sIdx], pal.fleshStrength));
-            cg = Math.round(lerp(mono, socketLut[sIdx + 1], pal.fleshStrength));
-            cb = Math.round(lerp(mono + 3, socketLut[sIdx + 2], pal.fleshStrength));
-            lum = tone * 0.68;
-            evalOut.hit = true;
+        const sx = lx * (eye.invHalfW * 0.68), sy = ly * (eye.invOpenHalfH * 0.53), sockNorm = Math.sqrt(sx * sx + sy * sy);
+        let creaseHit = 0;
+        if (absNx <= 1.06 && ly < 0) {
+          const upperFoldY = upperLidY - cellH * (sp.isMain ? 2.6 : 1.85) * (0.45 + 0.55 * arch);
+          const dFold = ly > upperFoldY ? ly - upperFoldY : upperFoldY - ly;
+          if (dFold < cellH * 0.9) creaseHit = (1 - dFold / (cellH * 0.9)) * 0.46 * (0.4 + 0.6 * arch);
+        }
+        let crowFeet = 0;
+        if (absNx > 0.88 && absNx < 1.44 && (ly < 0 ? -ly : ly) < eye.openHalfH * 0.85) {
+          const fan = Math.sin(Math.atan2(ly, (absNx - 0.86) * eye.halfW) * 9.0 + sp.wavePhase);
+          if (fan > 0.55) crowFeet = (fan - 0.55) * 0.72 * (1 - smoothstep(0.88, 1.44, absNx));
+        }
+        if (sockNorm < 1.1 || creaseHit > 0.08 || crowFeet > 0.08) {
+          const falloff = Math.pow(clamp(1 - sockNorm * 0.91, 0, 1), 1.55);
+          const ridge = smoothstep(-0.1, 0.86, Math.sin(sockNorm * 15.0 + Math.sin(nx * 5.0 + sp.wavePhase) * 1.1));
+          const combined = Math.max(ridge * falloff * 0.44, creaseHit, crowFeet);
+          if (combined > 0.1 && (creaseHit > 0.14 || crowFeet > 0.12 || state.cellNoise[r * state.cols + c] > 0.22)) {
+            const tone = clamp(combined * 1.15, 0, 0.68), sIdx = ((tone * 255) | 0) * 3, mono = (18 + 116 * tone) | 0;
+            cr = lerp(mono, socketLut[sIdx], pal.fleshStrength) | 0; cg = lerp(mono, socketLut[sIdx + 1], pal.fleshStrength) | 0; cb = lerp(mono + 3, socketLut[sIdx + 2], pal.fleshStrength) | 0;
+            lum = tone * 0.72; evalOut.hit = true;
           }
         }
       }
     }
 
-    evalOut.r = cr;
-    evalOut.g = cg;
-    evalOut.b = cb;
-    evalOut.lum = lum;
-    evalOut.alpha = clamp(lum * 1.25, 0.08, 1);
-    evalOut.flipMul = flipMul;
-    evalOut.forceBit = forceBit;
-    evalOut.panic = eye.panicLevel;
+    evalOut.r = (cr * emerge) | 0; evalOut.g = (cg * emerge) | 0; evalOut.b = (cb * emerge) | 0;
+    evalOut.lum = lum * emerge; evalOut.alpha = clamp(evalOut.lum * 1.28, 0, 1);
+    evalOut.flipMul = flipMul; evalOut.forceBit = forceBit; evalOut.panic = eye.panicLevel;
     return evalOut;
   }
 
-  // ---- Main Render Loop ----
-  function render(dt) {
-    const { width, height, cols, rows, cellW, cellH, bits, bitPhase, bitSpeed, cellNoise, elapsed } =
-      state;
-    const pal = PALETTES[state.paletteIndex];
-    const tremorMult = TREMOR_LEVELS[state.tremorIndex].mult;
-
-    // Deep obsidian void background
-    ctx.fillStyle = '#030305';
-    ctx.fillRect(0, 0, width, height);
-
-    const centerX = width * 0.5;
-    const centerY = height * 0.5;
-    const mainPanic = eyes[0].panicLevel;
-
-    // Compute union bounding box of all 5 eyes
-    let minX = width;
-    let maxX = 0;
-    let minY = height;
-    let maxY = 0;
-    for (let i = 0; i < eyes.length; i++) {
-      const e = eyes[i];
-      if (e.minX < minX) minX = e.minX;
-      if (e.maxX > maxX) maxX = e.maxX;
-      if (e.minY < minY) minY = e.minY;
-      if (e.maxY > maxY) maxY = e.maxY;
-    }
-
-    // ---- Subtle Atmospheric Multi-Stop Backlight Glow behind the 5-eye Cluster ----
-    const clusterR = Math.max(maxX - minX, maxY - minY) * 0.56;
-    const glowAlpha = pal.glowAlpha * (0.85 + mainPanic * 0.55);
-    const bgGrad = ctx.createRadialGradient(centerX, centerY, clusterR * 0.06, centerX, centerY, clusterR * 1.15);
-    bgGrad.addColorStop(0, `rgba(${pal.glowRgb}, ${glowAlpha.toFixed(3)})`);
-    bgGrad.addColorStop(0.52, `rgba(${pal.glowRgb}, ${(glowAlpha * 0.35).toFixed(3)})`);
-    bgGrad.addColorStop(1, 'rgba(3, 3, 5, 0)');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, width, height);
-
-    // Subtle concentrated iris ember aura behind each open eyeball
-    for (let i = 0; i < eyes.length; i++) {
-      const e = eyes[i];
-      if (e.openFactor < 0.25) continue;
-      // Convert local iris offset back to screen space (inverse tilt = +tilt)
-      const ix = e.cx + e.irisLocalX * e.cosT + e.irisLocalY * e.sinT;
-      const iy = e.cy - e.irisLocalX * e.sinT + e.irisLocalY * e.cosT;
-      const aR = e.irisOuterR * 2.4;
-      const iAlpha = pal.glowAlpha * (0.45 + e.panicLevel * 0.45) * e.openFactor;
-      const irisGlow = ctx.createRadialGradient(ix, iy, e.pupilR * 0.5, ix, iy, aR);
-      irisGlow.addColorStop(0, `rgba(${pal.glowRgb}, ${iAlpha.toFixed(3)})`);
-      irisGlow.addColorStop(1, 'rgba(3, 3, 5, 0)');
-      ctx.fillStyle = irisGlow;
-      ctx.fillRect(ix - aR, iy - aR, aR * 2, aR * 2);
-    }
-
-    ctx.font = `500 ${state.fontSize}px 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace`;
-
-    const startCol = Math.max(0, Math.floor(minX / cellW));
-    const endCol = Math.min(cols - 1, Math.ceil(maxX / cellW));
-    const startRow = Math.max(0, Math.floor(minY / cellH));
-    const endRow = Math.min(rows - 1, Math.ceil(maxY / cellH));
-
-    // Sparse ambient binary dust outside cluster
-    for (let r = 0; r < rows; r += 2) {
-      const py = (r + 0.5) * cellH;
-      for (let c = 0; c < cols; c += 3) {
-        if (c >= startCol && c <= endCol && r >= startRow && r <= endRow) continue;
-        const idx = r * cols + c;
-        if (cellNoise[idx] > 0.1) continue;
-
-        bitPhase[idx] += dt * bitSpeed[idx] * (0.4 + mainPanic * 0.7);
-        if (bitPhase[idx] >= 1) {
-          bitPhase[idx] -= Math.floor(bitPhase[idx]);
-          bits[idx] ^= 1;
-        }
-
-        const px = (c + 0.5) * cellW;
-        const dNorm = Math.hypot((px - centerX) / (width * 0.55), (py - centerY) / (height * 0.55));
-        const alpha = clamp((1 - dNorm) * 0.075, 0.01, 0.065);
-        ctx.fillStyle = `rgba(155, 152, 158, ${alpha.toFixed(3)})`;
-        ctx.fillText(bits[idx] === 1 ? '1' : '0', px, py);
+  function blitGlyph(glyph, x0, y0, r, g, b, alphaByte, bufW, bufH) {
+    const len = glyph.len, dxArr = glyph.dx, dyArr = glyph.dy, covArr = glyph.cov;
+    const rgbPacked = IS_LITTLE_ENDIAN
+      ? ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)
+      : ((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8);
+    if (IS_LITTLE_ENDIAN) {
+      for (let k = 0; k < len; k++) {
+        const px = x0 + dxArr[k], py = y0 + dyArr[k];
+        if (px < 0 || px >= bufW || py < 0 || py >= bufH) continue;
+        const fa = (covArr[k] * alphaByte) >> 8;
+        if (fa > 10) pixels32[py * bufW + px] = (fa << 24) | rgbPacked;
+      }
+    } else {
+      for (let k = 0; k < len; k++) {
+        const px = x0 + dxArr[k], py = y0 + dyArr[k];
+        if (px < 0 || px >= bufW || py < 0 || py >= bufH) continue;
+        const fa = (covArr[k] * alphaByte) >> 8;
+        if (fa > 10) pixels32[py * bufW + px] = rgbPacked | (fa & 255);
       }
     }
+  }
 
-    // ---- Main 5-Eye Binary Rendering Pass ----
-    const veinLut = pal.veinLut;
-    const socketLut = pal.socketLut;
+  function render(dt) {
+    const {
+      width, height, cols, rows, cellW, cellH,
+      bits, bitPhase, bitSpeed, cellNoise,
+      slabBase, slabRedBoost, slabPhase, elapsed,
+      heartPulse, roomLight, darkBreath,
+    } = state;
+    if (!pixels32) return;
 
-    for (let r = startRow; r <= endRow; r++) {
-      const py = (r + 0.5) * cellH;
-      const isGlitchRow =
-        state.glitchActive && r >= state.glitchRow && r < state.glitchRow + state.glitchBand;
+    const pal = PALETTES[state.paletteIndex], tremorMult = TREMOR_LEVELS[state.tremorIndex].mult;
 
-      for (let c = startCol; c <= endCol; c++) {
-        const idx = r * cols + c;
-        const px = (c + 0.5) * cellW;
+    ctx.fillStyle = '#020203'; ctx.fillRect(0, 0, width, height);
 
-        let bestPriority = 0;
-        let cr = 0;
-        let cg = 0;
-        let cb = 0;
-        let lum = 0;
-        let alpha = 0;
-        let flipMul = 0.7;
-        let forceBit = -1;
-        let cellPanic = mainPanic;
+    let wallWakeSum = 0;
+    for (let i = 0; i < eyes.length; i++) wallWakeSum += eyes[i].emergeAlpha;
+    const wallWakeRatio = wallWakeSum / TOTAL_EYES;
 
-        for (let i = 0; i < eyes.length; i++) {
-          const eye = eyes[i];
-          if (px < eye.minX || px > eye.maxX || py < eye.minY || py > eye.maxY) continue;
+    if (wallWakeRatio > 0.01) {
+      const cx = width * 0.5, cy = height * 0.5;
+      const glowR = Math.max(width, height) * (0.24 + wallWakeRatio * 0.34 - darkBreath * 0.06 + heartPulse * 0.05);
+      const glowA = pal.glowAlpha * (0.42 + wallWakeRatio * 0.72 + heartPulse * 0.58 + state.hiveProtectLevel * 0.35) * (0.45 + 0.55 * roomLight);
+      const bgGrad = ctx.createRadialGradient(cx, cy, glowR * 0.04, cx, cy, glowR);
+      bgGrad.addColorStop(0, `rgba(${pal.glowRgb}, ${glowA.toFixed(3)})`);
+      bgGrad.addColorStop(0.52, `rgba(${pal.glowRgb}, ${(glowA * 0.3).toFixed(3)})`);
+      bgGrad.addColorStop(1, 'rgba(2, 2, 3, 0)');
+      ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, width, height);
+    }
 
-          const res = evaluateEye(eye, px, py, c, r, pal);
+    pixels32.fill(0);
+    const veinLut = pal.veinLut, socketLut = pal.socketLut;
+    const slabRevealMax = clamp(wallWakeRatio * 1.28, 0, 1), breathTime = elapsed * 0.95;
+    const cx = width * 0.5, cy = height * 0.5, darkTightness = 0.25 + darkBreath * 0.38;
+    const invHalfW = 1 / (width * 0.54), invHalfH = 1 / (height * 0.54);
+
+    // Subliminal whisper fade envelope
+    const wActive = state.whisperActive;
+    const wRow = state.whisperRow, wCol = state.whisperCol, wText = state.whisperText, wLen = wText.length;
+    const wEnv = wActive ? Math.sin(clamp((elapsed - state.whisperStart) / Math.max(state.whisperEnd - state.whisperStart, 0.05), 0, 1) * Math.PI) : 0;
+
+    for (let r = 0; r < rows; r++) {
+      const y0 = r * cellH, py = y0 + cellH * 0.5, rowBucket = state.rowEyes[r], bucketLen = rowBucket.length;
+      const isGlitchRow = state.glitchActive && r >= state.glitchRow && r < state.glitchRow + state.glitchBand;
+      const isWhisperRow = wActive && r === wRow;
+      const rowOff = r * cols, glitchOffsetX = isGlitchRow ? Math.round(Math.sin(elapsed * 110 + r) * 4) : 0;
+      const nyScreen = (py - cy) * invHalfH, ny2 = nyScreen * nyScreen;
+
+      for (let c = 0; c < cols; c++) {
+        const idx = rowOff + c, x0 = c * cellW, px = x0 + cellW * 0.5;
+        let bestPriority = 0, isIrisGlow = false, cr = 0, cg = 0, cb = 0, lum = 0, alpha = 0, flipMul = 0.65, forceBit = -1, cellPanic = 0.35;
+
+        for (let i = 0; i < bucketLen; i++) {
+          const eye = rowBucket[i];
+          if (px < eye.minX || px > eye.maxX) continue;
+          const res = evaluateEye(eye, px, py, c, r, pal, heartPulse);
           if (!res.hit) continue;
-
           const priority = res.insideEye ? 3 : res.isRim ? 2 : 1;
-
           if (priority > bestPriority) {
-            bestPriority = priority;
-            cr = res.r;
-            cg = res.g;
-            cb = res.b;
-            lum = res.lum;
-            alpha = res.alpha;
-            flipMul = res.flipMul;
-            forceBit = res.forceBit;
-            cellPanic = res.panic;
+            bestPriority = priority; isIrisGlow = res.isIrisGlow;
+            cr = res.r; cg = res.g; cb = res.b; lum = res.lum; alpha = res.alpha;
+            flipMul = res.flipMul; forceBit = res.forceBit; cellPanic = res.panic;
             if (priority === 3) break;
           } else if (priority === bestPriority && res.lum > lum) {
-            cr = res.r;
-            cg = res.g;
-            cb = res.b;
-            lum = res.lum;
-            alpha = res.alpha;
-            flipMul = Math.max(flipMul, res.flipMul);
-            forceBit = res.forceBit;
-            cellPanic = Math.max(cellPanic, res.panic);
+            isIrisGlow = res.isIrisGlow;
+            cr = res.r; cg = res.g; cb = res.b; lum = res.lum; alpha = res.alpha;
+            flipMul = Math.max(flipMul, res.flipMul); forceBit = res.forceBit; cellPanic = Math.max(cellPanic, res.panic);
           }
         }
 
-        // Subtle dark connective membrane weaving between the 5 clustered eyes
         if (bestPriority === 0) {
-          const dCluster = Math.hypot((px - centerX) / (clusterR * 0.92), (py - centerY) / (clusterR * 0.8));
-          if (dCluster < 1.0) {
-            const tissueWave =
-              Math.sin(px * 0.035 + Math.sin(py * 0.025) * 2.1) *
-              Math.cos(py * 0.04 - Math.sin(px * 0.02) * 1.8);
-            if (tissueWave > 0.24 && hash2D(c, r) > 0.42) {
-              const fade = Math.pow(1 - dCluster, 1.55);
-              const tTone = clamp(fade * 0.34 * (tissueWave - 0.18), 0, 0.35);
-              const sIdx = Math.round(tTone * 255) * 3;
-              cr = socketLut[sIdx];
-              cg = socketLut[sIdx + 1];
-              cb = socketLut[sIdx + 2];
-              lum = tTone * 0.55;
-              alpha = clamp(fade * 0.42, 0.05, 0.4);
+          if (slabRevealMax > 0.02) {
+            const baseTone = slabBase[idx];
+            if (baseTone > 0) {
+              const redBoost = slabRedBoost[idx];
+              const tone = baseTone * (0.78 + 0.22 * Math.sin(breathTime + slabPhase[idx])) * slabRevealMax * (1 + heartPulse * (0.22 + redBoost * 0.65));
+              if (tone > 0.032) {
+                const sIdx = ((clamp(tone * 1.48, 0, 1) * 255) | 0) * 3, mono = (16 + 96 * tone * 1.8) | 0;
+                const tintMix = clamp(pal.slabTint + redBoost * (0.45 + heartPulse * 0.4) * pal.veinStrength, 0, 1);
+                cr = lerp(mono, socketLut[sIdx], tintMix) | 0; cg = lerp(mono, socketLut[sIdx + 1], tintMix) | 0; cb = lerp(mono + 2, socketLut[sIdx + 2], tintMix) | 0;
+                lum = tone; alpha = clamp(tone * 1.42, 0.04, 0.54); flipMul = 0.35;
+              }
             }
+          } else if (cellNoise[idx] < 0.035 && (c + r) % 3 === 0) {
+            lum = 0.05; cr = 62; cg = 58; cb = 64; alpha = 0.08 * (0.5 + 0.5 * Math.sin(elapsed * 1.4 + idx)); flipMul = 0.25;
           }
         }
 
-        // Corrupted horizontal crimson glitch tear
-        if (isGlitchRow && lum > 0.05) {
-          const gIdx = Math.round(clamp(0.45 + lum * 0.5, 0, 1) * 255) * 3;
-          cr = Math.round(lerp(cr, veinLut[gIdx], 0.82));
-          cg = Math.round(lerp(cg, veinLut[gIdx + 1], 0.82));
-          cb = Math.round(lerp(cb, veinLut[gIdx + 2], 0.82));
-          alpha = clamp(alpha + 0.32, 0.2, 1);
-          flipMul = 9.0;
+        // Subliminal hidden whisper embedded directly into the binary stream!
+        let whisperGlyph = null;
+        if (isWhisperRow && c >= wCol && c < wCol + wLen) {
+          const ch = wText[c - wCol];
+          if (ch !== ' ' && charGlyphs[ch]) {
+            whisperGlyph = charGlyphs[ch];
+            const vIdx = ((clamp(0.72 + wEnv * 0.24, 0, 1) * 255) | 0) * 3;
+            cr = lerp(248, veinLut[vIdx], 0.68) | 0;
+            cg = lerp(240, veinLut[vIdx + 1], 0.68) | 0;
+            cb = lerp(240, veinLut[vIdx + 2], 0.68) | 0;
+            lum = Math.max(lum, 0.78 * wEnv);
+            alpha = Math.max(alpha, 0.92 * wEnv);
+            isIrisGlow = true;
+          }
         }
 
-        if (lum < 0.03) continue;
+        if (isGlitchRow && lum > 0.045) {
+          const gIdx = ((clamp(0.45 + lum * 0.5, 0, 1) * 255) | 0) * 3;
+          cr = lerp(cr, veinLut[gIdx], 0.84) | 0; cg = lerp(cg, veinLut[gIdx + 1], 0.84) | 0; cb = lerp(cb, veinLut[gIdx + 2], 0.84) | 0;
+          alpha = clamp(alpha + 0.32, 0.18, 1); flipMul = 9.0;
+        }
 
-        // Advance binary bit flicker
+        if (lum < 0.026 || alpha < 0.03) continue;
+
+        const nxScreen = (px - cx) * invHalfW;
+        const edgeDim = clamp(1 - (nxScreen * nxScreen + ny2) * darkTightness, 0.22, 1.0);
+        const effLight = isIrisGlow ? lerp(0.65, 1.08, roomLight) : roomLight * edgeDim;
+        const litAlpha = clamp(alpha * (0.28 + 0.72 * effLight), 0, 1);
+        if (litAlpha < 0.03) continue;
+
+        const lr = clamp((cr * effLight) | 0, 0, 255), lg = clamp((cg * effLight) | 0, 0, 255), lb = clamp((cb * effLight) | 0, 0, 255);
+
         bitPhase[idx] += dt * bitSpeed[idx] * flipMul;
         if (bitPhase[idx] >= 1) {
           bitPhase[idx] -= Math.floor(bitPhase[idx]);
-          if (forceBit === 0) {
-            bits[idx] = Math.random() < 0.88 ? 0 : 1;
-          } else if (forceBit === 1) {
-            bits[idx] = Math.random() < 0.88 ? 1 : 0;
-          } else {
-            bits[idx] ^= 1;
-          }
+          if (forceBit === 0) bits[idx] = fastRand() < 0.88 ? 0 : 1;
+          else if (forceBit === 1) bits[idx] = fastRand() < 0.88 ? 1 : 0;
+          else bits[idx] ^= 1;
         }
 
-        ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha.toFixed(2)})`;
-
-        const ch = forceBit === 1 ? '1' : bits[idx] === 1 ? '1' : '0';
-        const glitchX = isGlitchRow ? Math.sin(elapsed * 120 + r) * 4.5 : 0;
-        const shiverX =
-          bestPriority === 3 && cellPanic > 0.62 ? (Math.random() - 0.5) * 1.15 * tremorMult : 0;
-        ctx.fillText(ch, px + glitchX + shiverX, py);
+        const glyph = whisperGlyph || (forceBit === 1 || bits[idx] === 1 ? glyph1 : glyph0);
+        const shiverX = (bestPriority === 3 && cellPanic > 0.65) || whisperGlyph
+          ? Math.round(Math.sin(elapsed * 42 + r * 1.7 + c * 0.5) * 0.8 * tremorMult)
+          : 0;
+        blitGlyph(glyph, x0 + glitchOffsetX + shiverX, y0, lr, lg, lb, (litAlpha * 255) | 0, width, height);
       }
     }
+
+    // Weeping blood tears & Colonial fissure ooze drips
+    if (pal.veinStrength > 0) {
+      for (let i = 0; i < MAX_DROPS; i++) {
+        const d = drops[i]; if (!d.active) continue;
+        const lifeFade = Math.sin(clamp(d.age / d.maxAge, 0, 1) * Math.PI);
+        const headRow = Math.floor(d.y / cellH), col = Math.floor(d.x / cellW);
+        if (col < 0 || col >= cols) continue;
+        for (let t = 0; t < d.trailCells; t++) {
+          const rr = headRow - t; if (rr < 0 || rr >= rows) continue;
+          const tailFrac = 1 - t / d.trailCells;
+          const vIdx = ((clamp((t === 0 ? 0.82 : 0.18 + tailFrac * 0.52) + heartPulse * 0.14, 0, 1) * 255) | 0) * 3;
+          const dropLight = lerp(0.45, 1.05, roomLight);
+          const dr = clamp((veinLut[vIdx] * dropLight) | 0, 0, 255);
+          const dg = clamp((veinLut[vIdx + 1] * dropLight) | 0, 0, 255);
+          const db = clamp((veinLut[vIdx + 2] * dropLight) | 0, 0, 255);
+          const da = clamp(tailFrac * d.intensity * lifeFade * (t === 0 ? 0.96 : 0.62), 0, 1);
+          if (da < 0.06) continue;
+          blitGlyph(t === 0 ? glyph1 : ((rr + col) & 1) === 0 ? glyph0 : glyph1, col * cellW, rr * cellH, dr, dg, db, (da * 255) | 0, width, height);
+        }
+      }
+    }
+
+    bufCtx.putImageData(frameImg, 0, 0);
+    ctx.drawImage(bufCanvas, 0, 0);
   }
 
-  // ---- Main Loop ----
   function loop(timestamp) {
     if (!state.lastFrameTime) state.lastFrameTime = timestamp;
     const dt = Math.min((timestamp - state.lastFrameTime) / 1000, 0.05);
-    state.lastFrameTime = timestamp;
-    state.elapsed += dt;
-
-    updateCluster(dt);
-    render(dt);
-
+    state.lastFrameTime = timestamp; state.elapsed += dt;
+    updateCluster(dt); render(dt);
     requestAnimationFrame(loop);
   }
 
-  // ---- UI Visibility Helper ----
   function setUiHidden(hidden) {
     state.uiHidden = hidden;
     hudTop.classList.toggle('hidden', hidden);
@@ -1343,51 +1214,53 @@
 
   function applyPaletteUI() {
     const pal = PALETTES[state.paletteIndex];
-    paletteText.textContent = pal.name;
-    paletteSwatch.style.background = pal.swatch;
+    paletteText.textContent = pal.name; paletteSwatch.style.background = pal.swatch;
   }
 
-  // ---- Event Listeners ----
   function updatePointer(clientX, clientY) {
+    const wasAway = !state.mouseInside && state.elapsed - state.leftAtTime > 5.0;
     state.mouseInside = true;
     state.lastMouseMoveTime = state.elapsed;
     state.mouseX = clientX;
     state.mouseY = clientY;
+    if (wasAway) triggerReturnCaughtStare();
   }
 
   window.addEventListener('mousemove', (e) => updatePointer(e.clientX, e.clientY));
   window.addEventListener('mouseleave', () => {
     state.mouseInside = false;
+    state.leftAtTime = state.elapsed;
   });
 
-  window.addEventListener(
-    'touchstart',
-    (e) => {
-      if (e.touches.length > 0) updatePointer(e.touches[0].clientX, e.touches[0].clientY);
-    },
-    { passive: true }
-  );
-
-  window.addEventListener(
-    'touchmove',
-    (e) => {
-      if (e.touches.length > 0) updatePointer(e.touches[0].clientX, e.touches[0].clientY);
-    },
-    { passive: true }
-  );
-
-  canvas.addEventListener('click', () => {
-    triggerClusterTwitch();
+  // Fourth-wall Tab Switch & Focus detection!
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      document.title = AWAY_TITLES[Math.floor(fastRand() * AWAY_TITLES.length)];
+    } else {
+      document.title = BASE_TITLE;
+      triggerReturnCaughtStare();
+    }
   });
+
+  window.addEventListener('blur', () => {
+    document.title = AWAY_TITLES[Math.floor(fastRand() * AWAY_TITLES.length)];
+  });
+
+  window.addEventListener('focus', () => {
+    document.title = BASE_TITLE;
+    triggerReturnCaughtStare();
+  });
+
+  window.addEventListener('touchstart', (e) => { if (e.touches.length > 0) updatePointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  window.addEventListener('touchmove', (e) => { if (e.touches.length > 0) updatePointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  canvas.addEventListener('click', () => triggerClusterTwitch());
 
   modeButtons.forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       state.mode = btn.dataset.mode;
       modeButtons.forEach((b) => b.classList.toggle('active', b === btn));
-      if (state.mode === 'auto') {
-        eyes.forEach((eye) => pickNextEyeTarget(eye));
-      }
+      if (state.mode === 'auto') eyes.forEach((eye) => { if (eye.isAwake) pickNextEyeTarget(eye); });
     });
   });
 
@@ -1403,34 +1276,21 @@
     applyPaletteUI();
   });
 
-  blinkBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    triggerClusterTwitch();
-  });
-
-  hideUiBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setUiHidden(true);
-  });
-
-  restoreUiBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setUiHidden(false);
-  });
+  replayBtn.addEventListener('click', (e) => { e.stopPropagation(); resetAwakeningSequence(); });
+  blinkBtn.addEventListener('click', (e) => { e.stopPropagation(); triggerClusterTwitch(); });
+  hideUiBtn.addEventListener('click', (e) => { e.stopPropagation(); setUiHidden(true); });
+  restoreUiBtn.addEventListener('click', (e) => { e.stopPropagation(); setUiHidden(false); });
 
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'Space') {
-      e.preventDefault();
-      triggerClusterTwitch();
-    } else if (e.key === 'h' || e.key === 'H') {
-      setUiHidden(!state.uiHidden);
-    }
+    if (e.code === 'Space') { e.preventDefault(); triggerClusterTwitch(); }
+    else if (e.key === 'h' || e.key === 'H') setUiHidden(!state.uiHidden);
+    else if (e.key === 'r' || e.key === 'R') resetAwakeningSequence();
   });
 
   window.addEventListener('resize', resize);
 
   resize();
   applyPaletteUI();
-  eyes.forEach((eye) => pickNextEyeTarget(eye));
+  resetAwakeningSequence();
   requestAnimationFrame(loop);
 })();

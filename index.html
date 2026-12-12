@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BIN_EYE</title>
+  <title>BIN_EYE // COLONIAL</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <canvas id="eyeCanvas" aria-label="Ilustrasi gugusan mata biner horor"></canvas>
+  <canvas id="eyeCanvas" aria-label="Dinding mata biner horor bergaya Colonial yang terbuka satu per satu"></canvas>
 
   <!-- Minimal top framing -->
   <header class="top-bar" id="hudTop">
@@ -18,9 +18,9 @@
 
     <div class="top-right">
       <span class="telemetry" id="telemetry">
-        <span id="coordLabel">0.00, 0.00</span>
+        <span id="countLabel">00/25</span>
         <span class="dot-sep" aria-hidden="true">·</span>
-        <span id="stateLabel">WATCHING</span>
+        <span id="stateLabel">DORMANT</span>
       </span>
       <button type="button" class="icon-btn" id="hideUiBtn" title="Sembunyikan UI (H)" aria-label="Sembunyikan UI">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -54,7 +54,11 @@
 
       <span class="dock-sep" aria-hidden="true"></span>
 
-      <button type="button" class="pill-btn action-btn" id="blinkBtn" title="Picu kedutan (Spasi / Klik)">
+      <button type="button" class="pill-btn" id="replayBtn" title="Ulangi kemunculan 1 per 1 dari gelap (R)">
+        Awaken
+      </button>
+
+      <button type="button" class="pill-btn action-btn" id="blinkBtn" title="Picu kedutan panik (Spasi / Klik)">
         Twitch
       </button>
     </div>
