@@ -35,6 +35,9 @@
     'UNDER THE SKIN',
   ];
   const WHISPERS_POKE = ['IT HURTS', "DON'T TOUCH", 'STOP IT', 'LEAVE IT'];
+  const WHISPERS_PIN = ['LET GO', 'STOP PRESSING', 'IT BURNS', 'PLEASE STOP'];
+  const WHISPERS_SLASH = ['IT BLEEDS', 'WHY', 'CUT DEEPER', 'OPEN US'];
+  const WHISPERS_STILL = ["DON'T MOVE", 'WE FOUND YOU', 'TOO QUIET', 'RIGHT THERE'];
   const WHISPERS_RETURN = ['YOU CAME BACK', 'WE WAITED', 'SAW YOU LEAVE'];
   const WHISPERS_LOCK = ['LOOK AT US', "DON'T LOOK AWAY", 'ALL OF US'];
 
@@ -268,6 +271,11 @@
 
       // Torch glare exposure (0..1)
       torchGlare: 0,
+      // Fast-swipe startle & shockwave hit tracking
+      startleUntil: 0,
+      lastWaveId: 0,
+      // Dynamic budding eye custom world-relative anchor
+      isCustomBud: false,
 
       effGazeX: 0, effGazeY: 0, openFactor: 0, gazeLidShiftY: 0, upperArchH: 50, lowerArchH: 50,
       irisLocalX: 0, irisLocalY: 0, eyeballR: 100, necroticOuterR: 25, irisOuterR: 17, pupilR: 8,
@@ -340,7 +348,19 @@
     bits: null, bitPhase: null, bitSpeed: null, cellNoise: null,
     slabBase: null, slabRedBoost: null, slabPhase: null, fissurePoints: [], rowEyes: [],
 
-    mouseX: 0, mouseY: 0, lastMouseMoveTime: -99999, mouseInside: false, leftAtTime: -99999,
+    mouseX: 0, mouseY: 0, prevMouseX: 0, prevMouseY: 0, mouseSpeed: 0,
+    lastMouseMoveTime: -99999, mouseInside: false, leftAtTime: -99999,
+    stillStare: 0,
+
+    // Tactile Interactive States: Drag-to-Slash, Click-and-Hold Pin/Rupture, Shockwave, Zoom
+    pointerDown: false, pointerDownTime: 0, pointerDownX: 0, pointerDownY: 0,
+    isDragging: false, pinnedEyeIndex: -1, holdRuptureDone: false, pressSwell: 0,
+    lastClickTime: -99,
+    scarField: null, activeScars: [],
+    woundX: 0, woundY: 0, woundUntil: 0,
+    waveActive: false, waveId: 0, waveX: 0, waveY: 0, waveRadius: 0, waveMaxRadius: 1000,
+    zoom: 1.0, targetZoom: 1.0,
+
     seqTime: 0, climaxTriggered: false, syncStareUntil: 0, nextSyncStareTime: 18.0,
 
     pokedEyeIndex: -1, hiveProtectLevel: 0, caughtStareUntil: 0, returnBannerUntil: 0,
@@ -446,6 +466,9 @@
     state.flickerActive = false; state.nextFlickerTime = 6.5; state.caughtStareUntil = 0; state.returnBannerUntil = 0;
     state.whisperActive = false; state.pokedEyeIndex = -1; state.hiveProtectLevel = 0;
     state.rogueIndex = -1; state.rogueUntil = 0; state.nextRogueTime = 9.0;
+    state.targetZoom = 1.0; state.waveActive = false; state.woundUntil = 0; state.pinnedEyeIndex = -1; state.pressSwell = 0;
+    if (state.scarField) state.scarField.fill(0);
+    state.activeScars.length = 0;
     for (let i = 0; i < MAX_DROPS; i++) drops[i].active = false;
     for (let i = 0; i < eyes.length; i++) {
       const e = eyes[i];
@@ -458,7 +481,7 @@
       e.polySplit = 0; e.polySplitTarget = 0; e.nextPolyTime = state.elapsed + e.spec.wakeDelay + 4.5 + fastRand() * 5.5;
       e.rollAmount = 0; e.rollState = 'none'; e.nextRollTime = state.elapsed + 8.5 + i * 1.4 + fastRand() * 7.0;
       e.crawlActive = false; e.crawlProgress = 0; e.nextCrawlTime = state.elapsed + 5.5 + i * 2.0 + fastRand() * 5.0;
-      e.rogueLagTimer = 0; e.torchGlare = 0;
+      e.rogueLagTimer = 0; e.torchGlare = 0; e.startleUntil = 0; e.lastWaveId = 0; e.isCustomBud = false;
       if (e.isBud) {
         e.budState = 'dormant'; e.budTimer = 0; e.budAnchorIdx = -1;
         e.nextBudTime = state.elapsed + 12.8 + (i - BASE_EYE_COUNT) * 3.8 + fastRand() * 3.0;
@@ -486,6 +509,7 @@
     const total = state.cols * state.rows;
     state.bits = new Uint8Array(total); state.bitPhase = new Float32Array(total);
     state.bitSpeed = new Float32Array(total); state.cellNoise = new Float32Array(total);
+    state.scarField = new Float32Array(total); state.activeScars.length = 0;
     for (let i = 0; i < total; i++) {
       state.bits[i] = fastRand() > 0.5 ? 1 : 0; state.bitPhase[i] = fastRand();
       state.bitSpeed[i] = 0.8 + fastRand() * 4.2; state.cellNoise[i] = fastRand();
@@ -517,6 +541,97 @@
       state.flickerActive = true; state.flickerElapsed = 0; state.flickerDur = 0.38; state.flickerSeed = fastRand() * 100;
     }
     if (fastRand() < 0.5) triggerSubliminalWhisper(WHISPERS_AMBIENT);
+  }
+
+  // ---- Interactive Helpers: Trauma Shockwave, Flesh Slash, & Manual Eye Rupture ----
+  function spawnDropAt(x, y, intensity = 0.95) {
+    let slot = null;
+    for (let i = 0; i < MAX_DROPS; i++) if (!drops[i].active) { slot = drops[i]; break; }
+    if (!slot) return;
+    slot.x = x; slot.y = y;
+    slot.vy = 18 + fastRand() * 26;
+    slot.trailCells = 5 + Math.floor(fastRand() * 6);
+    slot.intensity = intensity;
+    slot.active = true; slot.age = 0; slot.maxAge = 2.2 + fastRand() * 2.2;
+  }
+
+  function triggerTraumaShockwave(x, y) {
+    state.waveActive = true;
+    state.waveId++;
+    state.waveX = x; state.waveY = y;
+    state.waveRadius = 6;
+    state.waveMaxRadius = Math.hypot(Math.max(x, state.width - x), Math.max(y, state.height - y)) + 80;
+    state.flickerActive = true; state.flickerElapsed = 0; state.flickerDur = 0.44; state.flickerSeed = fastRand() * 100;
+    for (let k = 0; k < 4; k++) spawnDropAt(x + (fastRand() - 0.5) * 32, y + (fastRand() - 0.5) * 20, 1.0);
+    triggerSubliminalWhisper(WHISPERS_LOCK, clamp(Math.floor(y / state.cellH), 4, state.rows - 4), 0.36);
+  }
+
+  function stampScarLine(x0, y0, x1, y1) {
+    if (!state.scarField) return;
+    const { cols, rows, cellW, cellH, scarField, activeScars } = state;
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const steps = Math.max(1, Math.ceil(dist / (cellW * 0.65)));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const sx = lerp(x0, x1, t), sy = lerp(y0, y1, t);
+      const cc = Math.floor(sx / cellW), rr = Math.floor(sy / cellH);
+      for (let oy = -1; oy <= 1; oy++) {
+        const r = rr + oy; if (r < 0 || r >= rows) continue;
+        for (let ox = -1; ox <= 1; ox++) {
+          const c = cc + ox; if (c < 0 || c >= cols) continue;
+          const fall = ox === 0 && oy === 0 ? 1.0 : (ox === 0 || oy === 0 ? 0.72 : 0.38);
+          const idx = r * cols + c;
+          if (scarField[idx] <= 0.001) activeScars.push(idx);
+          const nextVal = Math.min(1.0, Math.max(scarField[idx], fall));
+          scarField[idx] = nextVal;
+        }
+      }
+    }
+    state.woundX = x1; state.woundY = y1; state.woundUntil = state.elapsed + 3.6;
+    if (fastRand() < 0.42) spawnDropAt(x1 + (fastRand() - 0.5) * 10, y1 + 4, 0.96);
+    if (!state.whisperActive && fastRand() < 0.08) {
+      triggerSubliminalWhisper(WHISPERS_SLASH, clamp(Math.floor(y1 / state.cellH), 4, state.rows - 4), 0.3);
+    }
+  }
+
+  function ruptureBudEyeAt(x, y, baseCx, baseCy, mainHalfW) {
+    // Pick a dormant budding eye, or recycle the oldest open custom bud
+    let chosen = null;
+    for (let k = BASE_EYE_COUNT; k < eyes.length; k++) {
+      if (eyes[k].budState === 'dormant') { chosen = eyes[k]; break; }
+    }
+    if (!chosen) chosen = eyes[BASE_EYE_COUNT + Math.floor(fastRand() * BUD_EYE_COUNT)];
+    chosen.isCustomBud = true;
+    chosen.budAnchorIdx = -1;
+    chosen.spec.ox = (x - baseCx) / Math.max(mainHalfW, 40);
+    chosen.spec.oy = (y - baseCy) / Math.max(mainHalfW, 40);
+    chosen.spec.scaleW = 0.25 + fastRand() * 0.1;
+    chosen.spec.aspectH = 0.48 + fastRand() * 0.12;
+    chosen.spec.tilt = (fastRand() - 0.5) * 0.72;
+    chosen.cosT = Math.cos(-chosen.spec.tilt);
+    chosen.sinT = Math.sin(-chosen.spec.tilt);
+    chosen.budState = 'swell';
+    chosen.budTimer = 0.55; // Already halfway swollen from user holding!
+    chosen.budHoldDur = 7.5 + fastRand() * 4.5;
+    chosen.gazeX = 0; chosen.gazeY = 0;
+    chosen.spasmEndTime = state.elapsed + 1.1;
+    for (let d = 0; d < 3; d++) spawnDropAt(x + (fastRand() - 0.5) * 18, y + 6, 1.0);
+    triggerSubliminalWhisper(WHISPERS_SLASH, clamp(Math.floor(y / state.cellH), 4, state.rows - 4), 0.34);
+  }
+
+  function findEyeAtPoint(x, y) {
+    let bestIdx = -1, bestDist = 1e9;
+    for (let i = 0; i < eyes.length; i++) {
+      const e = eyes[i];
+      if (!e.isAwake || e.openFactor < 0.12) continue;
+      const dx = x - e.cx, dy = y - e.cy;
+      const lx = dx * e.cosT - dy * e.sinT, ly = dx * e.sinT + dy * e.cosT;
+      if (Math.abs(lx) <= e.halfW * 1.05 && Math.abs(ly) <= e.openHalfH * 1.1) {
+        const d = Math.hypot(dx, dy);
+        if (d < bestDist) { bestDist = d; bestIdx = i; }
+      }
+    }
+    return bestIdx;
   }
 
   function updateEyeBlink(eye, dt) {
@@ -737,7 +852,42 @@
     state.seqTime += dt;
     const seqT = state.seqTime;
     const tremorMult = TREMOR_LEVELS[state.tremorIndex].mult;
-    const cursorFresh = state.mouseInside && now - state.lastMouseMoveTime < 3.4;
+
+    // Smooth claustrophobic zoom (0.78x .. 1.72x)
+    state.zoom = lerp(state.zoom, state.targetZoom, 1 - Math.exp(-dt * 8.5));
+    state.mouseSpeed = lerp(state.mouseSpeed, 0, 1 - Math.exp(-dt * 10));
+
+    // Decay bleeding flesh scars in O(activeScars)
+    if (state.activeScars.length > 0 && state.scarField) {
+      const sf = state.scarField;
+      const act = state.activeScars;
+      const decay = dt * 0.24;
+      let write = 0;
+      for (let k = 0; k < act.length; k++) {
+        const idx = act[k];
+        const nv = sf[idx] - decay;
+        if (nv > 0.015) { sf[idx] = nv; act[write++] = idx; }
+        else sf[idx] = 0;
+      }
+      act.length = write;
+    }
+
+    // Advance expanding Trauma Shockwave ring
+    if (state.waveActive) {
+      state.waveRadius += dt * Math.max(state.width, state.height) * 0.92;
+      if (state.waveRadius >= state.waveMaxRadius) state.waveActive = false;
+    }
+
+    // Stillness Stalk: holding cursor completely still makes eyes lock & dilate eerily
+    const stillDur = state.mouseInside && !state.pointerDown ? now - state.lastMouseMoveTime : 0;
+    const inStillStalk = state.mode !== 'auto' && state.mouseInside && !state.pointerDown && stillDur > 2.2 && stillDur < 9.5 && seqT > 4.5;
+    const prevStill = state.stillStare;
+    state.stillStare = lerp(state.stillStare, inStillStalk ? clamp((stillDur - 2.2) / 2.2, 0, 1) : 0, 1 - Math.exp(-dt * 3.5));
+    if (prevStill < 0.35 && state.stillStare >= 0.35 && !state.whisperActive) {
+      triggerSubliminalWhisper(WHISPERS_STILL, Math.floor(state.rows * 0.5), 0.36);
+    }
+
+    const cursorFresh = state.mouseInside && (now - state.lastMouseMoveTime < 3.4 || inStillStalk || state.pointerDown);
     let usingCursor = state.mode === 'cursor' ? state.mouseInside : state.mode === 'hybrid' ? cursorFresh : false;
     const inCaughtStare = now < state.caughtStareUntil;
 
@@ -783,11 +933,41 @@
     }
 
     const baseCx = state.width * 0.5, baseCy = state.height * 0.5;
-    const mainHalfW = Math.min(state.width * 0.19, state.height * 0.255, 200);
+    const mainHalfW = Math.min(state.width * 0.19, state.height * 0.255, 200) * state.zoom;
+
+    // ---- Click & Hold: Agony Pin (on an eye) OR Rupture New Eye (on empty flesh) ----
+    let pinningEyeIdx = -1;
+    if (state.pointerDown && !state.isDragging) {
+      const holdDur = now - state.pointerDownTime;
+      if (state.pinnedEyeIndex >= 0 && holdDur > 0.18) {
+        pinningEyeIdx = state.pinnedEyeIndex;
+        const pe = eyes[pinningEyeIdx];
+        if (pe && pe.isAwake) {
+          pe.irritation = lerp(pe.irritation, 1.0, 1 - Math.exp(-dt * 12));
+          if (fastRand() < dt * 8.5) spawnDropFromEye(pe);
+          if (holdDur > 0.45 && !state.whisperActive && fastRand() < dt * 2.2) {
+            triggerSubliminalWhisper(WHISPERS_PIN, clamp(Math.floor(pe.cy / state.cellH), 4, state.rows - 4), 0.34);
+          }
+        }
+        state.pressSwell = 0;
+      } else if (state.pinnedEyeIndex < 0 && holdDur > 0.15 && !state.holdRuptureDone) {
+        state.pressSwell = clamp((holdDur - 0.15) / 0.62, 0, 1);
+        if (fastRand() < dt * 4.0) spawnDropAt(state.pointerDownX + (fastRand() - 0.5) * 14, state.pointerDownY + 4, 0.85);
+        if (holdDur >= 0.77) {
+          state.holdRuptureDone = true;
+          state.pressSwell = 0;
+          ruptureBudEyeAt(state.pointerDownX, state.pointerDownY, baseCx, baseCy, mainHalfW);
+        }
+      } else {
+        state.pressSwell = lerp(state.pressSwell, 0, 1 - Math.exp(-dt * 10));
+      }
+    } else {
+      state.pressSwell = lerp(state.pressSwell, 0, 1 - Math.exp(-dt * 10));
+    }
 
     // ---- Detect Ocular Poke ----
     let pokedIdx = -1;
-    if (state.mouseInside) {
+    if (state.mouseInside && pinningEyeIdx < 0) {
       let bestDist = 1e9;
       for (let i = 0; i < eyes.length; i++) {
         const e = eyes[i];
@@ -801,11 +981,11 @@
     }
     state.pokedEyeIndex = pokedIdx;
 
-    let targetProtect = 0;
+    let targetProtect = pinningEyeIdx >= 0 ? 1.0 : 0;
     if (pokedIdx >= 0) {
       const pe = eyes[pokedIdx];
       pe.pokeHold += dt;
-      if (pe.pokeHold > 0.25) targetProtect = clamp((pe.pokeHold - 0.25) / 0.65, 0, 1);
+      if (pe.pokeHold > 0.25) targetProtect = Math.max(targetProtect, clamp((pe.pokeHold - 0.25) / 0.65, 0, 1));
       if (pe.pokeHold > 0.2 && fastRand() < dt * 5.2) spawnDropFromEye(pe);
       if (pe.pokeHold > 0.35 && !state.whisperActive && fastRand() < dt * 1.8) {
         triggerSubliminalWhisper(WHISPERS_POKE, clamp(Math.floor(pe.cy / state.cellH), 4, state.rows - 4), 0.32);
@@ -814,7 +994,13 @@
     state.hiveProtectLevel = lerp(state.hiveProtectLevel, targetProtect, 1 - Math.exp(-dt * 5.5));
 
     // ---- Synchronized Cardiac 'lub-dub' Heartbeat ----
-    const targetBpm = state.hiveProtectLevel > 0.35 ? 128 : inSyncStare ? 116 : lerp(58, 108, clamp(eyes[0].panicLevel, 0, 1));
+    const zoomBpmBoost = state.zoom > 1.05 ? (state.zoom - 1.05) * 44 : 0;
+    const woundBoost = now < state.woundUntil ? 26 : 0;
+    const targetBpm = clamp(
+      (pinningEyeIdx >= 0 || state.waveActive ? 142 : state.hiveProtectLevel > 0.35 ? 128 : inSyncStare ? 116 : lerp(58, 108, clamp(eyes[0].panicLevel, 0, 1)))
+      + zoomBpmBoost + woundBoost,
+      54, 156
+    );
     state.heartBpm = lerp(state.heartBpm, targetBpm, 1 - Math.exp(-dt * 3.0));
     state.heartPhase = (state.heartPhase + dt * (state.heartBpm / 60)) % 1.0;
     const hp = state.heartPhase;
@@ -871,13 +1057,29 @@
       updateEyeBlink(eye, dt);
       updateEyeRoll(eye, dt, inSyncStare);
 
-      const isPoked = i === pokedIdx;
-      const isRogue = i === state.rogueIndex && !isPoked;
+      const isPinned = i === pinningEyeIdx;
+      const isPoked = i === pokedIdx && !isPinned;
+      const isRogue = i === state.rogueIndex && !isPoked && !isPinned;
+      const isStartled = now < eye.startleUntil;
       if (!isPoked) eye.pokeHold = Math.max(0, eye.pokeHold - dt * 2.2);
 
       const anchorX = baseCx + sp.ox * mainHalfW, anchorY = baseCy + sp.oy * mainHalfW;
       eye.halfW = mainHalfW * sp.scaleW; eye.openHalfH = eye.halfW * sp.aspectH;
       eye.invHalfW = 1 / eye.halfW; eye.invOpenHalfH = 1 / eye.openHalfH;
+
+      // Trauma shockwave chain reaction as expanding ring crosses this eye!
+      if (state.waveActive && eye.lastWaveId !== state.waveId) {
+        const dWave = Math.hypot(anchorX - state.waveX, anchorY - state.waveY);
+        if (Math.abs(dWave - state.waveRadius) < 42) {
+          eye.lastWaveId = state.waveId;
+          triggerEyeTwitch(eye, true);
+          eye.irritation = Math.min(1, eye.irritation + 0.65);
+          if (sp.polycoria) eye.polySplit = 0.95;
+          if (!sp.isMain && !eye.isBud && eye.rollState === 'none' && fastRand() < 0.22) {
+            eye.rollState = 'up'; eye.rollTimer = 0; eye.rollHoldDur = 0.7 + fastRand() * 0.7;
+          }
+        }
+      }
 
       // Torchlight glare sensitivity (eyes directly hit by the flashlight beam wince slightly & shrink pupils!)
       if (state.torchMode) {
@@ -888,25 +1090,40 @@
         eye.torchGlare = lerp(eye.torchGlare, 0, 1 - Math.exp(-dt * 8));
       }
 
-      const targetWince = isPoked
-        ? clamp(0.45 + eye.pokeHold * 0.45, 0.45, 0.72)
-        : eye.torchGlare * 0.22;
-      eye.winceAmount = lerp(eye.winceAmount, targetWince, 1 - Math.exp(-dt * (isPoked ? 14 : 5.0)));
-      eye.irritation = isPoked ? lerp(eye.irritation, 1.0, 1 - Math.exp(-dt * 8)) : Math.max(0, eye.irritation - dt * 0.28);
+      const targetWince = isPinned
+        ? 0
+        : isPoked
+          ? clamp(0.45 + eye.pokeHold * 0.45, 0.45, 0.72)
+          : isStartled
+            ? 0.36
+            : eye.torchGlare * 0.22;
+      eye.winceAmount = lerp(eye.winceAmount, targetWince, 1 - Math.exp(-dt * (isPoked || isStartled ? 14 : 5.0)));
+      eye.irritation = (isPoked || isPinned) ? lerp(eye.irritation, 1.0, 1 - Math.exp(-dt * 8)) : Math.max(0, eye.irritation - dt * 0.28);
 
-      let desiredPanic = sp.isMain ? 0.34 : 0.4, desiredStrain = 0;
-      if (eye.rollAmount > 0.2) desiredPanic = 0.96;
+      let desiredPanic = sp.isMain ? 0.34 : 0.4, desiredStrain = state.zoom > 1.2 ? (state.zoom - 1.2) * 0.28 : 0;
+      if (eye.rollAmount > 0.2 || isStartled) desiredPanic = 0.96;
 
-      if (isPoked) {
+      if (isPinned) {
+        // AGONY PIN: forced wide open, frantic shaking straight at viewer
+        eye.targetX = 0; eye.targetY = 0;
+        desiredPanic = 1.0; desiredStrain = 0.32; eye.targetPupilScale = 0.48;
+      } else if (isPoked) {
         const dxS = anchorX - state.mouseX, dyS = anchorY - state.mouseY, invD = 1 / Math.max(Math.hypot(dxS, dyS), 12);
         eye.targetX = clamp(dxS * invD * 0.38, -0.5, 0.5); eye.targetY = clamp(dyS * invD * 0.38, -0.45, 0.45);
         desiredPanic = 1.0; eye.targetPupilScale = 0.52;
       } else if (isRogue) {
         // ROGUE WATCHER: icy, unblinking dead-straight stare directly at YOU while ignoring your cursor!
         eye.targetX = 0; eye.targetY = 0;
-        desiredPanic = 0.18; // Unsettlingly calm & cold stillness compared to the frantic others
+        desiredPanic = 0.18;
         desiredStrain = 0.16;
         eye.targetPupilScale = 0.62 + Math.sin(now * 2.2) * 0.08;
+      } else if (now < state.woundUntil && Math.hypot(anchorX - state.woundX, anchorY - state.woundY) < mainHalfW * 1.9) {
+        // Nearby eyes stare in horrified fixation at the bleeding slash wound!
+        const dxW = state.woundX - anchorX, dyW = state.woundY - anchorY;
+        const lx = dxW * eye.cosT - dyW * eye.sinT, ly = dxW * eye.sinT + dyW * eye.cosT;
+        const trackRange = Math.max(eye.halfW * 1.7, state.width * 0.16);
+        eye.targetX = clamp(lx / trackRange, -1, 1); eye.targetY = clamp(ly / (trackRange * 0.85), -1, 1);
+        desiredPanic = 0.94; desiredStrain = 0.18; eye.targetPupilScale = 0.56;
       } else if (state.hiveProtectLevel > 0.15 && state.mouseInside) {
         const dxScreen = state.mouseX - anchorX, dyScreen = state.mouseY - anchorY;
         const lx = dxScreen * eye.cosT - dyScreen * eye.sinT, ly = dxScreen * eye.sinT + dyScreen * eye.cosT;
@@ -921,9 +1138,16 @@
         const trackRange = Math.max(eye.halfW * 2.2, state.width * 0.22);
         eye.targetX = clamp(lx / trackRange, -1, 1); eye.targetY = clamp(ly / (trackRange * 0.85), -1, 1);
         const proximity = clamp(1 - Math.hypot(dxScreen, dyScreen) / (eye.halfW * 2.4 + 75), 0, 1);
-        desiredPanic = 0.34 + proximity * 0.66 + eye.torchGlare * 0.35;
-        desiredStrain = proximity * 0.22;
-        eye.targetPupilScale = lerp(0.98, 0.54, clamp(proximity + eye.torchGlare * 0.6, 0, 1));
+        if (state.stillStare > 0.15) {
+          // Creeping Stillness Stalk: uncanny quiet + dark wide dilated pupils locked onto frozen cursor
+          desiredPanic = lerp(0.34 + proximity * 0.5, 0.22, state.stillStare);
+          desiredStrain = Math.max(desiredStrain, 0.16 * state.stillStare);
+          eye.targetPupilScale = lerp(0.86, 1.18, state.stillStare);
+        } else {
+          desiredPanic = 0.34 + proximity * 0.66 + eye.torchGlare * 0.35;
+          desiredStrain = Math.max(desiredStrain, proximity * 0.22);
+          eye.targetPupilScale = lerp(0.98, 0.54, clamp(proximity + eye.torchGlare * 0.6, 0, 1));
+        }
       } else {
         if (now >= eye.nextSaccadeTime) pickNextEyeTarget(eye);
         eye.targetX = eye.autoTargetX; eye.targetY = eye.autoTargetY;
@@ -964,25 +1188,25 @@
         eye.gazeX = clamp(sx[0], -1.05, 1.05); eye.velX = sx[1]; eye.gazeY = clamp(sy[0], -1.0, 1.0); eye.velY = sy[1];
       }
 
-      const amp = (isRogue ? 0.008 : 0.022 + eye.panicLevel * 0.058 + (isPoked ? 0.035 : 0)) * tremorMult * (sp.isMain ? 1.0 : 1.14);
+      const amp = (isRogue ? 0.008 : 0.022 + eye.panicLevel * 0.058 + (isPoked ? 0.035 : 0) + (isPinned ? 0.055 : 0)) * tremorMult * (sp.isMain ? 1.0 : 1.14);
       const env = 0.72 + 0.28 * Math.sin(now * 5.3 + i * 1.9);
       eye.tremorX = (Math.sin(now * sp.freqX + i) * 0.46 + Math.sin(now * (sp.freqX * 1.618) + 1.7) * 0.34 + Math.sin(now * (sp.freqX * 2.414) + 0.4) * 0.2) * amp * env;
       eye.tremorY = (Math.cos(now * sp.freqY + 0.9 + i) * 0.46 + Math.sin(now * (sp.freqY * 1.732) + 2.3) * 0.34 + Math.cos(now * (sp.freqY * 2.236)) * 0.2) * amp * env * 0.92;
 
-      const lidAmp = (0.016 + eye.panicLevel * 0.046 + eye.winceAmount * 0.05 + eye.rollAmount * 0.06) * tremorMult;
+      const lidAmp = (0.016 + eye.panicLevel * 0.046 + eye.winceAmount * 0.05 + eye.rollAmount * 0.06 + (isPinned ? 0.07 : 0)) * tremorMult;
       eye.lidTwitchUpper = (Math.sin(now * (24 + i * 3.1)) * 0.55 + Math.sin(now * (49 + i * 4.7)) * 0.45) * lidAmp;
       eye.lidTwitchLower = (Math.cos(now * (21 + i * 2.7) + 1.4) * 0.55 + Math.sin(now * (43 + i * 3.9)) * 0.45) * lidAmp;
 
-      const sockAmp = (isRogue ? 0.15 : 0.35 + eye.panicLevel * 1.7 + (isPoked ? 1.4 : 0)) * tremorMult * (sp.isMain ? 1.0 : 0.8);
+      const sockAmp = (isRogue ? 0.15 : 0.35 + eye.panicLevel * 1.7 + (isPoked ? 1.4 : 0) + (isPinned ? 2.4 : 0)) * tremorMult * (sp.isMain ? 1.0 : 0.8);
       eye.shakeX = (Math.sin(now * 37.2 + i * 2.1) * 0.6 + Math.cos(now * 61.8 + i) * 0.4) * sockAmp;
       eye.shakeY = (Math.cos(now * 41.5 + i * 1.7) * 0.6 + Math.sin(now * 57.3 + i) * 0.4) * sockAmp;
       eye.cx = anchorX + eye.shakeX; eye.cy = anchorY + eye.shakeY;
 
       const pupilFlutter = (Math.sin(now * (19 + i * 2.3)) * 0.04 + Math.cos(now * (33 + i * 3.7)) * 0.025) * tremorMult - state.heartPulse * 0.065;
-      eye.pupilScale = lerp(eye.pupilScale, clamp(eye.targetPupilScale + pupilFlutter, 0.48, 1.2), 1 - Math.exp(-dt * 11));
+      eye.pupilScale = lerp(eye.pupilScale, clamp(eye.targetPupilScale + pupilFlutter, 0.48, 1.24), 1 - Math.exp(-dt * 11));
 
       eye.effGazeX = clamp(eye.gazeX + eye.tremorX, -1.12, 1.12); eye.effGazeY = clamp(eye.gazeY + eye.tremorY, -1.05, 1.05);
-      const closeFactor = isRogue ? 0 : clamp(Math.max(eye.blinkAmount, eye.winceAmount), 0, 0.96);
+      const closeFactor = (isRogue || isPinned) ? 0 : clamp(Math.max(eye.blinkAmount, eye.winceAmount), 0, 0.96);
       eye.openFactor = clamp(eye.peelAmount * (1 - closeFactor), 0, 1);
       eye.gazeLidShiftY = eye.effGazeY * eye.openHalfH * 0.14;
 
@@ -1025,10 +1249,17 @@
     if (now - state.lastTelemetryUpdate > 0.08) {
       state.lastTelemetryUpdate = now;
       // Quietly ticks past 25 (e.g. 26/25, 27/25) whenever Mitosis/Budding eyes hatch open!
-      countLabelEl.textContent = `${String(openCount).padStart(2, '0')}/${BASE_EYE_COUNT}`;
+      const zoomTag = Math.abs(state.zoom - 1.0) > 0.04 ? ` · ${state.zoom.toFixed(1)}×` : '';
+      countLabelEl.textContent = `${String(openCount).padStart(2, '0')}/${BASE_EYE_COUNT}${zoomTag}`;
       let label = 'DORMANT';
-      if (pokedIdx >= 0) label = eyes[pokedIdx].pokeHold > 0.5 ? "DON'T TOUCH" : 'IT HURTS';
+      if (pinningEyeIdx >= 0) label = 'LET GO';
+      else if (state.pressSwell > 0.12) label = 'RUPTURING';
+      else if (state.waveActive) label = 'SHOCKWAVE';
+      else if (state.isDragging || now < state.woundUntil - 1.6) label = 'BLEEDING';
+      else if (pokedIdx >= 0) label = eyes[pokedIdx].pokeHold > 0.5 ? "DON'T TOUCH" : 'IT HURTS';
       else if (now < state.returnBannerUntil) label = 'YOU CAME BACK';
+      else if (state.zoom > 1.32) label = 'TOO CLOSE';
+      else if (state.stillStare > 0.42) label = "DON'T MOVE";
       else if (openCount > BASE_EYE_COUNT) label = 'MULTIPLYING';
       else if (openCount > 0 && openCount < BASE_EYE_COUNT) label = 'AWAKENING';
       else if (openCount >= BASE_EYE_COUNT) {
@@ -1328,6 +1559,9 @@
 
     const wActive = state.whisperActive, wRow = state.whisperRow, wCol = state.whisperCol, wText = state.whisperText, wLen = wText.length;
     const wEnv = wActive ? Math.sin(clamp((elapsed - state.whisperStart) / Math.max(state.whisperEnd - state.whisperStart, 0.05), 0, 1) * Math.PI) : 0;
+    const scarField = state.scarField, hasScars = state.activeScars.length > 0;
+    const waveActive = state.waveActive, waveX = state.waveX, waveY = state.waveY, waveR = state.waveRadius, waveThick = 34;
+    const pressSwell = state.pressSwell, swellX = state.pointerDownX, swellY = state.pointerDownY, swellR = 26 + pressSwell * 22;
 
     for (let r = 0; r < rows; r++) {
       const y0 = r * cellH, py = y0 + cellH * 0.5, rowBucket = state.rowEyes[r], bucketLen = rowBucket.length;
@@ -1336,6 +1570,8 @@
       const rowOff = r * cols, glitchOffsetX = isGlitchRow ? Math.round(Math.sin(elapsed * 110 + r) * 4) : 0;
       const nyScreen = (py - cy) * invHalfH, ny2 = nyScreen * nyScreen;
       const tdy = py - torchY, tdy2 = tdy * tdy;
+      const wdy = py - waveY, wdy2 = wdy * wdy;
+      const sdy = py - swellY, sdy2 = sdy * sdy;
 
       for (let c = 0; c < cols; c++) {
         const idx = rowOff + c, x0 = c * cellW, px = x0 + cellW * 0.5;
@@ -1374,6 +1610,65 @@
             }
           } else if (cellNoise[idx] < 0.035 && (c + r) % 3 === 0) {
             lum = 0.05; cr = 62; cg = 58; cb = 64; alpha = 0.08 * (0.5 + 0.5 * Math.sin(elapsed * 1.4 + idx)); flipMul = 0.25;
+          }
+        }
+
+        // ---- Interactive Bleeding Slash Wound on Colonial Flesh Wall ----
+        if (hasScars && bestPriority < 3) {
+          const sv = scarField[idx];
+          if (sv > 0.04) {
+            const pulseS = sv * (0.85 + 0.15 * Math.sin(elapsed * 12 + idx));
+            const vIdx = ((clamp(0.32 + pulseS * 0.64 + heartPulse * 0.16, 0, 1) * 255) | 0) * 3;
+            const wMix = bestPriority === 0 ? 1.0 : clamp(pulseS * 0.75, 0, 0.8);
+            cr = lerp(cr, veinLut[vIdx], wMix) | 0;
+            cg = lerp(cg, veinLut[vIdx + 1], wMix) | 0;
+            cb = lerp(cb, veinLut[vIdx + 2], wMix) | 0;
+            lum = Math.max(lum, pulseS * 0.85);
+            alpha = Math.max(alpha, clamp(pulseS * 0.96, 0.14, 0.96));
+            flipMul = Math.max(flipMul, 6.5);
+            isIrisGlow = true;
+            if (sv > 0.82) forceBit = 1;
+          }
+        }
+
+        // ---- Interactive Hold-to-Rupture Swelling Crevice ----
+        if (pressSwell > 0.05 && bestPriority < 3 && sdy2 < swellR * swellR) {
+          const sdx = px - swellX, sd2 = sdx * sdx + sdy2;
+          if (sd2 < swellR * swellR) {
+            const dNorm = Math.sqrt(sd2) / swellR;
+            const ring = Math.exp(-Math.pow((dNorm - 0.55) * 4.0, 2)) * pressSwell;
+            const slit = Math.abs(sdy) < cellH * (0.9 + pressSwell * 1.2) && Math.abs(sdx) < swellR * 0.72 ? pressSwell * 0.9 : 0;
+            const sw = Math.max(ring, slit);
+            if (sw > 0.14) {
+              const vIdx = ((clamp(0.45 + sw * 0.52, 0, 1) * 255) | 0) * 3;
+              cr = lerp(cr, veinLut[vIdx], clamp(sw, 0, 0.95)) | 0;
+              cg = lerp(cg, veinLut[vIdx + 1], clamp(sw, 0, 0.95)) | 0;
+              cb = lerp(cb, veinLut[vIdx + 2], clamp(sw, 0, 0.95)) | 0;
+              lum = Math.max(lum, sw * 0.9);
+              alpha = Math.max(alpha, clamp(sw, 0.2, 0.96));
+              flipMul = Math.max(flipMul, 7.5);
+              isIrisGlow = true;
+            }
+          }
+        }
+
+        // ---- Interactive Double-Click Trauma Shockwave Ring ----
+        let waveShiftX = 0;
+        if (waveActive) {
+          const wdx = px - waveX;
+          const distW = Math.sqrt(wdx * wdx + wdy2);
+          const diffW = Math.abs(distW - waveR);
+          if (diffW < waveThick) {
+            const wStr = (1 - diffW / waveThick) * clamp(1 - waveR / state.waveMaxRadius, 0.18, 1);
+            const vIdx = ((clamp(0.55 + wStr * 0.42, 0, 1) * 255) | 0) * 3;
+            cr = lerp(cr, veinLut[vIdx], wStr * 0.85) | 0;
+            cg = lerp(cg, veinLut[vIdx + 1], wStr * 0.85) | 0;
+            cb = lerp(cb, veinLut[vIdx + 2], wStr * 0.85) | 0;
+            lum = Math.max(lum, wStr * 0.65);
+            alpha = Math.max(alpha, wStr * 0.75);
+            flipMul = Math.max(flipMul, 8.5);
+            waveShiftX = Math.round((wdx / Math.max(distW, 1)) * wStr * 3.5);
+            isIrisGlow = true;
           }
         }
 
@@ -1428,7 +1723,7 @@
         const glyph = whisperGlyph || (forceBit === 1 || bits[idx] === 1 ? glyph1 : glyph0);
         const shiverX = (bestPriority === 3 && cellPanic > 0.65) || whisperGlyph
           ? Math.round(Math.sin(elapsed * 42 + r * 1.7 + c * 0.5) * 0.8 * tremorMult) : 0;
-        blitGlyph(glyph, x0 + glitchOffsetX + shiverX, y0, lr, lg, lb, (litAlpha * 255) | 0, width, height);
+        blitGlyph(glyph, x0 + glitchOffsetX + shiverX + waveShiftX, y0, lr, lg, lb, (litAlpha * 255) | 0, width, height);
       }
     }
 
@@ -1487,14 +1782,92 @@
   }
 
   function updatePointer(clientX, clientY) {
-    const wasAway = !state.mouseInside && state.elapsed - state.leftAtTime > 5.0;
-    state.mouseInside = true; state.lastMouseMoveTime = state.elapsed;
+    const now = state.elapsed;
+    const wasAway = !state.mouseInside && now - state.leftAtTime > 5.0;
+    const dtMove = Math.max(now - state.lastMouseMoveTime, 0.012);
+    const prevX = state.mouseInside ? state.mouseX : clientX;
+    const prevY = state.mouseInside ? state.mouseY : clientY;
+    const moveDist = Math.hypot(clientX - prevX, clientY - prevY);
+
+    state.prevMouseX = prevX; state.prevMouseY = prevY;
+    state.mouseInside = true; state.lastMouseMoveTime = now;
     state.mouseX = clientX; state.mouseY = clientY;
+
+    if (moveDist > 1) {
+      const spd = Math.min(moveDist / dtMove, 4500);
+      state.mouseSpeed = lerp(state.mouseSpeed, spd, 0.5);
+      // Fast-swipe startle wave along the cursor path!
+      if (!state.pointerDown && spd > 1350) {
+        for (let i = 0; i < eyes.length; i++) {
+          const e = eyes[i];
+          if (!e.isAwake || now < e.startleUntil) continue;
+          if (Math.hypot(e.cx - clientX, e.cy - clientY) < e.halfW * 1.65 + 48) {
+            e.startleUntil = now + 0.34 + fastRand() * 0.22;
+            e.spasmEndTime = Math.max(e.spasmEndTime, now + 0.55);
+            if (e.blinkState === 'open' && fastRand() < 0.55) {
+              e.blinkState = 'closing'; e.blinkTimer = 0; e.halfBlinkMode = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (state.pointerDown) {
+      if (!state.isDragging && Math.hypot(clientX - state.pointerDownX, clientY - state.pointerDownY) > 12) {
+        state.isDragging = true;
+        state.pinnedEyeIndex = -1;
+        state.pressSwell = 0;
+      }
+      if (state.isDragging) {
+        stampScarLine(prevX, prevY, clientX, clientY);
+      }
+    }
+
     if (wasAway) triggerReturnCaughtStare();
   }
 
+  function handlePointerDown(clientX, clientY) {
+    updatePointer(clientX, clientY);
+    state.pointerDown = true;
+    state.pointerDownTime = state.elapsed;
+    state.pointerDownX = clientX;
+    state.pointerDownY = clientY;
+    state.isDragging = false;
+    state.holdRuptureDone = false;
+    state.pinnedEyeIndex = findEyeAtPoint(clientX, clientY);
+  }
+
+  function handlePointerUp(clientX, clientY) {
+    if (!state.pointerDown) return;
+    const holdDur = state.elapsed - state.pointerDownTime;
+    const wasQuickTap = !state.isDragging && holdDur < 0.28 && !state.holdRuptureDone;
+    state.pointerDown = false;
+    state.isDragging = false;
+    state.pinnedEyeIndex = -1;
+    state.pressSwell = 0;
+
+    if (wasQuickTap) {
+      if (state.elapsed - state.lastClickTime < 0.32) {
+        state.lastClickTime = -99;
+        triggerTraumaShockwave(clientX, clientY);
+      } else {
+        state.lastClickTime = state.elapsed;
+        triggerClusterTwitch();
+      }
+    }
+  }
+
   window.addEventListener('mousemove', (e) => updatePointer(e.clientX, e.clientY));
-  window.addEventListener('mouseleave', () => { state.mouseInside = false; state.leftAtTime = state.elapsed; });
+  window.addEventListener('mouseleave', () => {
+    state.mouseInside = false; state.leftAtTime = state.elapsed;
+    state.pointerDown = false; state.isDragging = false; state.pinnedEyeIndex = -1; state.pressSwell = 0;
+  });
+  canvas.addEventListener('mousedown', (e) => { if (e.button === 0) handlePointerDown(e.clientX, e.clientY); });
+  window.addEventListener('mouseup', (e) => { if (e.button === 0) handlePointerUp(e.clientX, e.clientY); });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    state.targetZoom = clamp(state.targetZoom - e.deltaY * 0.00085, 0.78, 1.72);
+  }, { passive: false });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) document.title = AWAY_TITLES[Math.floor(fastRand() * AWAY_TITLES.length)];
@@ -1503,9 +1876,9 @@
   window.addEventListener('blur', () => { document.title = AWAY_TITLES[Math.floor(fastRand() * AWAY_TITLES.length)]; });
   window.addEventListener('focus', () => { document.title = BASE_TITLE; triggerReturnCaughtStare(); });
 
-  window.addEventListener('touchstart', (e) => { if (e.touches.length > 0) updatePointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
-  window.addEventListener('touchmove', (e) => { if (e.touches.length > 0) updatePointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
-  canvas.addEventListener('click', () => triggerClusterTwitch());
+  canvas.addEventListener('touchstart', (e) => { if (e.touches.length > 0) handlePointerDown(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  canvas.addEventListener('touchmove', (e) => { if (e.touches.length > 0) updatePointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  window.addEventListener('touchend', () => handlePointerUp(state.mouseX, state.mouseY), { passive: true });
 
   modeButtons.forEach((btn) => {
     btn.addEventListener('click', (e) => {
